@@ -1,0 +1,193 @@
+# Powered by @PROAXBI
+# Don't Remove Credit
+# Telegram Channel @PROAXBI
+
+import logging
+import random
+from pyrogram import Client, filters, enums
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from database.database import Seishiro 
+from config import Config
+from Plugins.helper import edit_msg_with_pic, user_data
+
+logger = logging.getLogger(__name__)
+logger.info("PLUGIN LOAD: start.py loaded successfully")
+
+
+@Client.on_message(filters.command("start"), group=1)
+async def start_msg(client, message):
+    try:
+        from Plugins.helper import check_fsub
+        missing = await check_fsub(client, message.from_user.id)
+        if missing:
+            buttons = []
+            for ch in missing:
+                buttons.append([InlineKeyboardButton(f"Join {ch['title']}", url=ch['url'])])
+            
+            if len(message.command) > 1:
+               deep_link = message.command[1]
+               buttons.append([InlineKeyboardButton("done", url=f"https://t.me/{client.me.username}?start={deep_link}")])
+            else:
+               buttons.append([InlineKeyboardButton("done", url=f"https://t.me/{client.me.username}?start=True")])
+               
+            await message.reply_text(
+                "<b>◆ you must join our channels to use this bot</b>\n\n"
+                "<blockquote>Please join the channels below and try again.</blockquote>",
+                reply_markup=InlineKeyboardMarkup(buttons),
+                parse_mode=enums.ParseMode.HTML
+            )
+            return
+
+        if len(message.command) > 1:
+            payload = message.command[1]
+            if payload.startswith("dl_"):
+                chapter_id = payload.replace("dl_", "")
+                
+                file_id = await Seishiro.get_chapter_file(chapter_id)
+                if file_id:
+                     try:
+                        await message.reply_document(file_id)
+                     except Exception as e:
+                        logger.error(f"Failed sending structural file {file_id}: {e}")
+                        await message.reply("◆ error sending file. it might have been deleted.")
+                else:
+                     await message.reply("◆ file not found or deleted from db.")
+            return
+
+        try:
+            if await Seishiro.is_user_banned(message.from_user.id):
+                await message.reply_text("<b>◆ access denied</b>\n\n<blockquote>you are banned from using this bot.</blockquote>", parse_mode=enums.ParseMode.HTML)
+                return
+        except Exception as db_e:
+            logger.error(db_e)
+
+        try:
+            await Seishiro.add_user(client, message)
+        except Exception as db_e:
+            logger.error(db_e)
+
+        caption = _build_start_caption()
+
+        if hasattr(Config, "PICS") and Config.PICS:
+            START_PIC = random.choice(Config.PICS)
+        else:
+            START_PIC = "https://ibb.co/Y7JxBDPp"
+
+        buttons = _build_start_buttons()
+
+        try:
+            await message.reply_photo(
+                photo=START_PIC,
+                caption=caption,
+                reply_markup=buttons,
+                parse_mode=enums.ParseMode.HTML
+            )
+        except Exception as img_e:
+            logger.error(img_e)
+            await message.reply_text(
+                text=caption,
+                reply_markup=buttons,
+                parse_mode=enums.ParseMode.HTML,
+                disable_web_page_preview=True
+            )
+    except Exception as e:
+        logger.error(e, exc_info=True)
+
+
+def _build_start_caption():
+    return (
+        f"╭─〔 <b>Manga Downloader ✦</b> 〕─╮\n"
+        f"╰───────────────╯\n\n"
+        f"<blockquote>◈ <i>Search <b>35</b> platforms instantly</i>       ❞\n"
+        f"◈ <i>Download chapters as <b>PDF</b> or <b>CBZ</b></i></blockquote>"
+    )
+
+
+def _build_start_buttons():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("◈ Search", switch_inline_query_current_chat=""),
+            InlineKeyboardButton("◈ Sources", callback_data="set_source_from_home")
+        ],
+        [
+            InlineKeyboardButton("◉ About", callback_data="about_menu"),
+            InlineKeyboardButton("◇ Help", callback_data="help_menu")
+        ],
+        [
+            InlineKeyboardButton("◈ Update", url="https://t.me/insaneavii"),
+            InlineKeyboardButton("➤ Support", url="https://t.me/insaneaviii")
+        ],
+        [
+            InlineKeyboardButton("◆ Settings", callback_data="settings_menu")
+        ],
+        [
+            InlineKeyboardButton("⬡ Developer", url="https://t.me/PROAXBI")
+        ]
+    ])
+
+
+@Client.on_callback_query(filters.regex("^start_menu$"))
+async def start_menu_cb(client, callback_query):
+    try:
+        caption = _build_start_caption()
+        buttons = _build_start_buttons()
+        await edit_msg_with_pic(callback_query.message, caption, buttons)
+        await callback_query.answer()
+    except Exception as e:
+        logger.error(e)
+
+
+@Client.on_callback_query(filters.regex("^set_source_from_home$"))
+async def set_source_from_home_cb(client, callback_query):
+    try:
+        user_id = callback_query.from_user.id
+        if user_id not in user_data:
+            user_data[user_id] = {}
+        user_data[user_id]["source_back_target"] = "start_menu"
+        
+        from Plugins.main_settings import set_source_menu
+        await set_source_menu(client, callback_query)
+    except Exception as e:
+        logger.error(e)
+
+
+@Client.on_callback_query(filters.regex("^about_menu$"))
+async def about_menu_cb(client, callback_query):
+    try:
+        caption = (
+            "╭─〔 <b>ABOUT MENU</b> 〕─╮\n"
+            "╰───────────────╯\n\n"
+            "<blockquote>◈ <i>A premium Manga Bot built for Telegram</i>       ❞</blockquote>\n\n"
+            "◈ <b>Info</b>\n"
+            "<blockquote>➤ <b>Dev:</b> V_Sbotmaker       ❞\n"
+            "➤ <b>Ver:</b> 2.0.0\n"
+            "➤ <b>Stack:</b> Python • Pyrogram • MongoDB\n"
+            "➤ <b>Libs:</b> Aiohttp • Pillow</blockquote>"
+        )
+        buttons = [[InlineKeyboardButton("« Back", callback_data="start_menu")]]
+        await edit_msg_with_pic(callback_query.message, caption, InlineKeyboardMarkup(buttons))
+        await callback_query.answer()
+    except Exception as e:
+        logger.error(e)
+
+
+@Client.on_callback_query(filters.regex("^help_menu$"))
+async def help_menu(client, callback_query):
+    try:
+        paraphrased = (
+            "<b>◆ How to Use</b>\n"
+            "—————————————————\n\n"
+            "<blockquote><b>Search Manga</b>\n"
+            "Send the manga name (e.g. One Piece) to begin.</blockquote>\n\n"
+            "<blockquote><b>Select Source</b>\n"
+            "Choose your preferred language and website from the options.</blockquote>\n\n"
+            "<blockquote><b>Download or Subscribe</b>\n"
+            "Download individual chapters or subscribe to get auto-updates when new chapters are released.</blockquote>\n\n"
+            "—————————————————\n"
+            "<b>Updates Channel:</b> @insaneavii" 
+        )
+        buttons = [[InlineKeyboardButton("« Back", callback_data="start_menu")]]
+        await edit_msg_with_pic(callback_query.message, paraphrased, InlineKeyboardMarkup(buttons))
+        await callback_query.answer()
+    except Exception as e:
+        logger.error(e)

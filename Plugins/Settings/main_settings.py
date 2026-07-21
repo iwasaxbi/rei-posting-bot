@@ -1,0 +1,192 @@
+# Powered by @PROAXBI
+# Don't Remove Credit
+# Telegram Channel @PROAXBI
+
+from pyrogram import Client, filters
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from config import Config
+from database.database import Seishiro
+from Plugins.helper import edit_msg_with_pic, user_data
+
+@Client.on_callback_query(filters.regex("^settings_menu$|^settings_menu_1$"))
+async def settings_main_menu(client, callback_query):
+    try:
+        user_id = callback_query.from_user.id
+        if user_id != Config.USER_ID and not await Seishiro.is_admin(user_id):
+            await callback_query.answer("❌ You are not authorized to use settings.", show_alert=True)
+            return
+
+        buttons = [
+            [
+                InlineKeyboardButton("✦ Banner Image", callback_data="set_banner_btn"),
+                InlineKeyboardButton("✦ Post Caption", callback_data="set_caption_btn")
+            ],
+            [
+                InlineKeyboardButton("✦ Stickers", callback_data="set_channel_stickers_btn"),
+                InlineKeyboardButton("❑ Zip Files", callback_data="set_compress_btn")
+            ],
+            [
+                InlineKeyboardButton("⚙ Rename Format", callback_data="set_format_btn"),
+                InlineKeyboardButton("⚙ File Extension", callback_data="set_file_type_btn")
+            ],
+            [
+                InlineKeyboardButton("✦ Cover Photo", callback_data="set_thumb_btn"), 
+                InlineKeyboardButton("⚙ Text Links", callback_data="set_hyperlink_btn")
+            ],
+            [
+                InlineKeyboardButton("⌂ Home", callback_data="start_menu"),
+                InlineKeyboardButton("Next »", callback_data="settings_menu_2")
+            ]
+        ]
+        
+        text = (
+            "<blockquote><b>Settings Menu (Page 1/2)</b></blockquote>\n\n"
+            "<blockquote>Select an option below to configure the bot. "
+            "All changes are saved instantly to the database.</blockquote>"
+        )
+
+        await edit_msg_with_pic(
+            message=callback_query.message,
+            text=text,
+            buttons=InlineKeyboardMarkup(buttons)
+        )
+    except Exception as e:
+        await callback_query.answer("Error opening settings page 1")
+
+@Client.on_callback_query(filters.regex("^settings_menu_2$"))
+async def settings_main_menu_2(client, callback_query):
+    try:
+        buttons = [
+            [
+                InlineKeyboardButton("⚙ Manage Channels", callback_data="channel_settings_menu")
+            ],
+            [
+                InlineKeyboardButton(f"❑ Auto-Post Loop: {'ON' if await Seishiro.get_monitoring_status() else 'OFF'}", callback_data="toggle_monitor")
+            ],
+            [
+                InlineKeyboardButton("⚙ View Progress", callback_data="view_progress"),
+                InlineKeyboardButton("⚙ Set Interval", callback_data="set_interval_btn")
+            ],
+            [
+                InlineKeyboardButton("⚔ ZIP Password", callback_data="set_password_btn"),
+                InlineKeyboardButton("✦ Watermark", callback_data="set_watermark_btn")
+            ],
+            [
+                InlineKeyboardButton("⚙ Scraper Source", callback_data="set_source_from_settings"),
+                InlineKeyboardButton("⚔ Manage Admins", callback_data="admin_menu_btn")
+            ],
+            [
+                InlineKeyboardButton("« Back", callback_data="settings_menu_1"),
+                InlineKeyboardButton("⌂ Home", callback_data="start_menu"),
+                InlineKeyboardButton("⚙ Close", callback_data="stats_close")
+            ]
+        ]
+        
+        text = (
+            "<blockquote><b>Settings Menu (Page 2/2)</b></blockquote>\n\n"
+            "<blockquote>Configure automation and backend control engine components.</blockquote>"
+        )
+
+        await edit_msg_with_pic(
+            message=callback_query.message,
+            text=text,
+            buttons=InlineKeyboardMarkup(buttons)
+        )
+    except Exception as e:
+        await callback_query.answer("Error opening settings page 2")
+
+@Client.on_callback_query(filters.regex("^channel_settings_menu$"))
+async def channel_settings_menu(client, callback_query):
+    try:
+        buttons = [
+            [
+                InlineKeyboardButton("⚙ Set Dump Channel", callback_data="header_dump_channel")
+            ],
+            [
+                InlineKeyboardButton("⚙ Set Update Channel", callback_data="set_channel_btn")
+            ],
+            [
+                InlineKeyboardButton("« Back", callback_data="settings_menu_2"),
+                InlineKeyboardButton("⌂ Home", callback_data="start_menu")
+            ]
+        ]
+        
+        dump_ch = await Seishiro.get_config("dump_channel")
+        update_ch = await Seishiro.get_default_channel()
+        
+        text = (
+            "<blockquote><b>⚙ Connected Channels Setup</b></blockquote>\n\n"
+            f"<b>Current Configuration:</b>\n"
+            f"❑ Dump Target: `{dump_ch if dump_ch else 'Not Set'}`\n"
+            f"❑ Update Target: `{update_ch if update_ch else 'Not Set'}`\n\n"
+            "<blockquote>Manage your target upload destination structures below.</blockquote>"
+        )
+
+        await edit_msg_with_pic(
+            message=callback_query.message,
+            text=text,
+            buttons=InlineKeyboardMarkup(buttons)
+        )
+    except Exception as e:
+        await callback_query.answer("Error opening channel settings menu")
+
+@Client.on_callback_query(filters.regex("^header_(?!dump_channel|source|auto_update_channels|auto_upload_channels|new_items)"))
+async def header_callback(client, callback_query):
+    await callback_query.answer("Section operational marker", show_alert=False)
+
+@Client.on_callback_query(filters.regex("^stats_close$"))
+async def close_callback(client, callback_query):
+    await callback_query.message.delete()
+
+@Client.on_callback_query(filters.regex("^set_source_btn$|^set_source_from_settings$"))
+async def set_source_menu(client, callback_query):
+    try:
+        user_id = callback_query.from_user.id
+        if user_id not in user_data:
+            user_data[user_id] = {}
+            
+        if callback_query.data == "set_source_from_settings":
+            user_data[user_id]["source_back_target"] = "settings_menu_2"
+            
+        back_target = user_data[user_id].get("source_back_target", "start_menu")
+
+        current = await Seishiro.get_config('manga_source', 'mangadex')
+        text = (
+            "<b>⚙ Select Manga Source</b>\n\n"
+            "<blockquote>Choose which source the bot should use for automatic updates and searching.</blockquote>\n\n"
+            f"<b>Current Active:</b> <code>{current}</code>"
+        )
+        
+        buttons = [
+            [
+                InlineKeyboardButton(f"{'✦ ' if current == 'mangadex' else ''}MangaDex", callback_data="set_source_mangadex"),
+                InlineKeyboardButton(f"{'✦ ' if current == 'webcentral' else ''}WebCentral", callback_data="set_source_webcentral")
+            ],
+            [
+                InlineKeyboardButton(f"{'✦ ' if current == 'mangaforest' else ''}MangaForest", callback_data="set_source_mangaforest"),
+                InlineKeyboardButton(f"{'✦ ' if current == 'mangakakalot' else ''}Mangakakalot", callback_data="set_source_mangakakalot")
+            ],
+            [
+                InlineKeyboardButton(f"{'✦ ' if current == 'allmanga' else ''}AllManga", callback_data="set_source_allmanga"),
+                InlineKeyboardButton(f"{'✦ ' if current == 'hentai20' else ''}Hentai20", callback_data="set_source_hentai20")
+            ],
+            [
+                InlineKeyboardButton("« Back", callback_data=back_target),
+                InlineKeyboardButton("⌂ Home", callback_data="start_menu")
+            ]
+        ]
+        
+        await edit_msg_with_pic(
+            message=callback_query.message,
+            text=text,
+            buttons=InlineKeyboardMarkup(buttons)
+        )
+    except Exception as e:
+        await callback_query.answer("Error opening source menu")
+
+@Client.on_callback_query(filters.regex("^set_source_(.+)$"))
+async def set_source_callback(client, callback_query):
+    new_source = callback_query.matches[0].group(1)
+    await Seishiro.set_config('manga_source', new_source)
+    await callback_query.answer(f"Source set to: {new_source}", show_alert=True)
+    await set_source_menu(client, callback_query)

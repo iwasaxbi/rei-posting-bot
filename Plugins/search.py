@@ -1,0 +1,207 @@
+import logging
+import asyncio
+import shutil
+import re
+from pathlib import Path
+
+from pyrogram import Client, filters, enums
+from pyrogram.types import (
+    InlineKeyboardMarkup, InlineKeyboardButton,
+    InlineQueryResultPhoto, InputMediaPhoto
+)
+from config import Config
+from Plugins.downloading import Downloader
+from database.database import Seishiro
+from Plugins.helper import (
+    edit_msg_with_pic, edit_msg_with_cover, get_styled_text,
+    user_states, user_data, WAITING_CHAPTER_INPUT
+)
+
+logger = logging.getLogger(__name__)
+
+# Base Registry
+SITES = {}
+
+# Dynamic Fallback Scraper Loader Engine
+try:
+    from Plugins.Sites.mangadex import MangaDexAPI
+    SITES["MangaDex"] = MangaDexAPI
+except Exception as e:
+    logger.error(f"MangaDex binding error: {e}")
+
+try:
+    from Plugins.Sites.mangaforest import MangaForestAPI
+    SITES["MangaForest"] = MangaForestAPI
+except Exception as e:
+    logger.error(f"MangaForest binding error: {e}")
+
+try:
+    from Plugins.Sites.hentai20 import Hentai20API
+    SITES["Hentai20"] = Hentai20API
+except Exception as e:
+    logger.error(f"Hentai20 binding error: {e}")
+
+try:
+    from Plugins.Sites.allmanga import AllMangaAPI
+    SITES["AllManga"] = AllMangaAPI
+except Exception as e:
+    logger.error(f"AllManga binding error: {e}")
+
+try:
+    from Plugins.Sites.mangakakalot import MangakakalotAPI
+    SITES["Mangakakalot"] = MangakakalotAPI
+except Exception as e:
+    logger.error(f"Mangakakalot binding error: {e}")
+
+def get_api_class(source):
+    return SITES.get(source)
+
+ITEMS_PER_PAGE = 10
+MAX_RESULTS_PER_SOURCE = 5
+MAX_TOTAL_RESULTS = 20
+SESSION_TTL_SECONDS = 24 * 3600
+DUMMY_COVER = "https://dummyimage.com/150x200/2b2b2b/ffffff.jpg&text=No+Cover"
+
+async def get_session(user_id) -> dict:
+    data = await Seishiro.get_temp_cache(f"sess_{user_id}")
+    return data or {}
+
+async def update_session(user_id, **kwargs) -> dict:
+    session = await get_session(user_id)
+    session.update(kwargs)
+    await Seishiro.set_temp_cache(f"sess_{user_id}", session, ttl=SESSION_TTL_SECONDS)
+    return session
+
+async def _search_one_source(source_name, api_class, query, timeout=6):
+    try:
+        async with api_class(Config) as api:
+            results = await asyncio.wait_for(api.search_manga(query), timeout=timeout)
+        return source_name, (results or [])
+    except Exception as e:
+        logger.error(f"Search failure on node {source_name}: {e}")
+        return source_name, []
+
+@Client.on_message(filters.command("testsource") & filters.private)
+async def test_source_diagnostic(client, message):
+    logger.info(f"Diagnostic command triggered by user: {message.from_user.id}")
+    parts = message.text.split(maxsplit=2)
+    if len(parts) < 3:
+        await message.reply("⚙ <b>Usage:</b> <code>/testsource <SourceName> <query></code>")
+        return
+
+    source_name = parts[1].strip()
+    query = parts[2].strip()
+    
+    if source_name not in SITES:
+        available = ", ".join(SITES.keys())
+        await message.reply(f"❌ <b>Source '{source_name}' active nahi hai.</b>\nAvailable: <code>{available}</code>")
+        return
+
+    api_class = SITES[source_name]
+    status_msg = await message.reply(f"⚔ <b>Running Diagnostic Protocol for [{source_name}]...</b>")
+    
+    report = [f"╭─〔 <b>Diagnostic: {source_name}</b> 〕─╮", f"◈ <b>Query:</b> {query}\n"]
+
+    try:
+        async with api_class(Config) as api:
+            report.append("❑ <b>1. Testing search_manga()...</b>")
+            search_results = await api.search_manga(query, limit=3)
+            
+            if not search_results:
+                report.append("  ❌ <i>Returned empty data list.</i>")
+                await status_msg.edit_text("\n".join(report), parse_mode=enums.ParseMode.HTML)
+                return
+            
+            report.append(f"  ✅ Found {len(search_results)} items.")
+            manga_id = search_results[0].get('id')
+            report.append(f"  ↳ Top ID: <code>{manga_id[:35]}...</code>")
+
+            report.append("\n❑ <b>2. Testing get_manga_info()...</b>")
+            info = await api.get_manga_info(manga_id)
+            if not info:
+                report.append("  ❌ <i>Info metadata keys missing.</i>")
+                await status_msg.edit_text("\n".join(report), parse_mode=enums.ParseMode.HTML)
+                return
+            report.append(f"  ✅ Title: {info.get('title')}\n  ✅ Status: {info.get('status')}")
+            
+    except Exception as e:
+        report.append(f"\n❌ <b>Crash Log:</b>\n<code>{str(e)}</code>")
+
+    report.append("\n╰─────────────────────╯")
+    await status_msg.edit_text("\n".join(report), parse_mode=enums.ParseMode.HTML)
+
+@Client.on_message(filters.command("search") & filters.private)
+async def search_command_handler(client, message):
+    logger.info(f"Standard search hit by user: {message.from_user.id}")
+    parts = message.text.split(maxsplit=1)
+    if len(parts) < 2:
+        await message.reply("usage: /search <query>")
+        return
+    query = parts[1].strip()
+    status_msg = await message.reply(f"<i>searching all sources for \"{query}\"...</i>")
+
+    tasks = [_search_one_source(name, cls, query) for name, cls in SITES.items() if cls is not None]
+    results_per_source = await asyncio.gather(*tasks)
+    combined = []
+    for source_name, results in results_per_source:
+        for m in results[:MAX_RESULTS_PER_SOURCE]: 
+            combined.append((source_name, m))
+
+    if not combined:
+        await status_msg.edit_text(f"no results found for <code>{query}</code>.")
+        return
+
+    combined = combined[:MAX_TOTAL_RESULTS]
+    await update_session(message.from_user.id, search_results=combined)
+    buttons = [[InlineKeyboardButton(f"[{s}] {m['title']}"[:55], callback_data=f"viewres_{idx}")] for idx, (s, m) in enumerate(combined)]
+    buttons.append([InlineKeyboardButton("⌂ Home", callback_data="start_menu"), InlineKeyboardButton("⬡ Close", callback_data="stats_close")])
+    await status_msg.edit_text("<b>Search Results:</b>", reply_markup=InlineKeyboardMarkup(buttons))
+
+@Client.on_callback_query(filters.regex("^viewres_"))
+async def view_search_result_cb(client, callback_query):
+    session = await get_session(callback_query.from_user.id)
+    results = session.get('search_results')
+    if not results: return
+    idx = int(callback_query.data.split("_")[1])
+    source, m = results[idx]
+    api_class = get_api_class(source)
+    async with api_class(Config) as api:
+        info = await api.get_manga_info(m['id'])
+    default_fmt = await Seishiro.get_config("file_type", "pdf")
+    await update_session(callback_query.from_user.id, ctx={'source': source, 'manga_id': m['id'], 'info': info, 'format': default_fmt})
+    await render_manga_page(client, callback_query, callback_query.from_user.id, source, m['id'], info, default_fmt, page=0, is_first_load=True)
+
+async def _fetch_and_parse_chapters(api_class, source, manga_id, info):
+    all_chapters = []
+    async with api_class(Config) as api:
+        fetched = await api.get_manga_chapters(manga_id)
+        if fetched: all_chapters.extend(fetched)
+    return all_chapters
+
+async def render_manga_page(client, callback_query, user_id, source, manga_id, info, fmt='pdf', page=0, is_first_load=False):
+    all_chapters = await _fetch_and_parse_chapters(get_api_class(source), source, manga_id, info)
+    page_chapters = all_chapters[page*10:(page+1)*10]
+    
+    caption = f"<b>{info['title']}</b>\nSource: {source}\nFormat: {fmt.upper()}"
+    buttons = []
+    if page_chapters:
+        row = []
+        for ch in page_chapters:
+            row.append(InlineKeyboardButton(f"Ch {ch.get('chapter')}", callback_data=f"dl_ask_{all_chapters.index(ch)}"))
+            if len(row) == 2: buttons.append(row); row = []
+        if row: buttons.append(row)
+    
+    buttons.append([InlineKeyboardButton("⌂ Home", callback_data="start_menu")])
+    
+    if is_first_load:
+        try:
+            await callback_query.message.delete()
+        except:
+            pass
+        await client.send_photo(chat_id=user_id, photo=info.get('cover_url') or DUMMY_COVER, caption=caption, reply_markup=InlineKeyboardMarkup(buttons))
+
+@Client.on_inline_query()
+async def inline_search_handler(client, inline_query): pass
+
+@Client.on_callback_query(filters.regex("^page_|^nav_back_search$|^fmt_|^dl_ask_|^dl_all$|^custom_dl_start$"))
+async def search_stubs_handler(client, callback_query): pass

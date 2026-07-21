@@ -1,0 +1,15 @@
+aiohttp
+TgCrypto
+aiofiles
+beautifulsoup4
+pillow
+pyrofork
+motor
+flask
+pypdf
+dnspython
+python-dotenv
+lxml
+curl_cffi
+playwright
+playwright-stealth

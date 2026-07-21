@@ -1,0 +1,32 @@
+version: "3.9"
+
+services:
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rei-posting-bot
+    restart: unless-stopped
+    depends_on:
+      - cf-bypass
+    environment:
+      - CF_BYPASS_URL=http://cf-bypass:8742
+    env_file:
+      - .env
+    networks:
+      - rei-net
+
+  cf-bypass:
+    build:
+      context: ./cf-bypass
+      dockerfile: Dockerfile
+    container_name: cf-bypass
+    restart: unless-stopped
+    environment:
+      - PORT=8742
+    networks:
+      - rei-net
+
+networks:
+  rei-net:
+    driver: bridge
