@@ -101,7 +101,7 @@ async def test_source_diagnostic(client, message):
 
     source_name = parts[1].strip()
     query = parts[2].strip()
-    
+
     if source_name not in SITES:
         available = ", ".join(SITES.keys())
         await message.reply(f"❌ <b>Source '{source_name}' active nahi hai.</b>\nAvailable: <code>{available}</code>")
@@ -109,19 +109,19 @@ async def test_source_diagnostic(client, message):
 
     api_class = SITES[source_name]
     status_msg = await message.reply(f"⚔ <b>Running Diagnostic Protocol for [{source_name}]...</b>")
-    
+
     report = [f"╭─〔 <b>Diagnostic: {source_name}</b> 〕─╮", f"◈ <b>Query:</b> {query}\n"]
 
     try:
         async with api_class(Config) as api:
             report.append("❑ <b>1. Testing search_manga()...</b>")
             search_results = await api.search_manga(query, limit=3)
-            
+
             if not search_results:
                 report.append("  ❌ <i>Returned empty data list.</i>")
                 await status_msg.edit_text("\n".join(report), parse_mode=enums.ParseMode.HTML)
                 return
-            
+
             report.append(f"  ✅ Found {len(search_results)} items.")
             manga_id = search_results[0].get('id')
             report.append(f"  ↳ Top ID: <code>{manga_id[:35]}...</code>")
@@ -133,7 +133,7 @@ async def test_source_diagnostic(client, message):
                 await status_msg.edit_text("\n".join(report), parse_mode=enums.ParseMode.HTML)
                 return
             report.append(f"  ✅ Title: {info.get('title')}\n  ✅ Status: {info.get('status')}")
-            
+
     except Exception as e:
         report.append(f"\n❌ <b>Crash Log:</b>\n<code>{str(e)}</code>")
 
@@ -154,7 +154,7 @@ async def search_command_handler(client, message):
     results_per_source = await asyncio.gather(*tasks)
     combined = []
     for source_name, results in results_per_source:
-        for m in results[:MAX_RESULTS_PER_SOURCE]: 
+        for m in results[:MAX_RESULTS_PER_SOURCE]:
             combined.append((source_name, m))
 
     if not combined:
@@ -188,7 +188,7 @@ async def render_manga_page(client, callback_query, user_id, source, manga_id, i
     title = info.get('title', 'Unknown')
     short_title = title[:20] + "..." if len(title) > 20 else title
     status = info.get('status', 'Unknown')
-    
+
     caption = (
         f"<b>{title}</b>\n\n"
         f"╭──〔 <b>{short_title} ✦</b> 〕──╮\n"
@@ -255,6 +255,28 @@ async def fmt_toggle_cb(client, callback_query):
     await render_manga_page(client, callback_query, callback_query.from_user.id, ctx['source'], ctx['manga_id'], ctx['info'], new_fmt, page=0, is_first_load=False)
 
 
+# --- STOP DOWNLOAD BUTTON ---
+def get_stop_markup():
+    return InlineKeyboardMarkup([[InlineKeyboardButton("⛔ Stop Download", callback_data="stop_dl")]])
+
+def is_stopped(user_id):
+    return bool(user_data.get(user_id, {}).get("stop_download"))
+
+def clear_stop_flag(user_id):
+    user_data.setdefault(user_id, {})["stop_download"] = False
+
+@Client.on_callback_query(filters.regex("^stop_dl$"))
+async def stop_download_cb(client, callback_query):
+    user_id = callback_query.from_user.id
+    user_data.setdefault(user_id, {})["stop_download"] = True
+    await callback_query.answer("Stopping download...", show_alert=False)
+    try:
+        await callback_query.edit_message_text("⛔ <i>Download stopped by user.</i>", parse_mode=enums.ParseMode.HTML)
+    except Exception:
+        pass
+# ----------------------------------
+
+
 # --- FIX 1: RANGE HANDLER LOGIC ---
 def state_filter(_, __, message):
     return bool(user_states.get(message.from_user.id) == WAITING_CHAPTER_INPUT)
@@ -264,12 +286,12 @@ waiting_chapter_filter = filters.create(state_filter)
 @Client.on_message(filters.private & filters.text & waiting_chapter_filter)
 async def chapter_input_handler(client, message):
     user_id = message.from_user.id
-    user_states[user_id] = None # Clear state to prevent loop
-    
+    user_states[user_id] = None  # Clear state to prevent loop
+
     user_input = message.text.strip()
     session = await get_session(user_id)
     ctx = session.get('ctx')
-    
+
     if not ctx:
         await message.reply("Session expired, please search again.")
         return
@@ -278,10 +300,10 @@ async def chapter_input_handler(client, message):
     manga_id = ctx['manga_id']
     info = ctx['info']
     fmt = ctx.get('format', 'pdf')
-    
+
     api_class = get_api_class(source)
     all_chapters = await _fetch_and_parse_chapters(api_class, source, manga_id, info)
-    
+
     selected_chapters = []
     try:
         if "-" in user_input:
@@ -293,27 +315,40 @@ async def chapter_input_handler(client, message):
     except ValueError:
         await message.reply("❌ Invalid format. Please send a single number (e.g., 5) or a range (e.g., 10-20).")
         return
-        
+
     if not selected_chapters:
         await message.reply("❌ No chapters found matching that input.")
         return
 
-    status_msg = await message.reply(f"<i>downloading {len(selected_chapters)} chapters as {fmt.upper()}...</i>")
-    
+    clear_stop_flag(user_id)
+    status_msg = await message.reply(
+        f"<i>downloading {len(selected_chapters)} chapters as {fmt.upper()}...</i>",
+        reply_markup=get_stop_markup()
+    )
+
     try:
-        downloader = Downloader(Config) # FIX 2: Added Config
+        downloader = Downloader(Config)
         for chapter in selected_chapters:
+            if is_stopped(user_id):
+                break
+
             async with api_class(Config) as api:
                 image_urls = await api.get_chapter_images(chapter['id'])
 
             if not image_urls:
                 continue
 
+            if is_stopped(user_id):
+                break
+
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
                 success = await downloader.download_images(image_urls, tmp_path)
                 if not success:
                     continue
+
+                if is_stopped(user_id):
+                    break
 
                 output_file = downloader.create_chapter_file(
                     chapter_dir=tmp_path,
@@ -329,7 +364,10 @@ async def chapter_input_handler(client, message):
                         document=str(output_file),
                         caption=f"<b>{info.get('title')}</b>\nChapter {chapter.get('chapter')} [{fmt.upper()}]"
                     )
-        await status_msg.delete()
+
+        if not is_stopped(user_id):
+            await status_msg.delete()
+        clear_stop_flag(user_id)
     except Exception as e:
         logger.error(f"Download chapters failed: {e}")
         await status_msg.edit_text(f"error downloading chapters: {e}")
@@ -340,7 +378,7 @@ async def chapter_input_handler(client, message):
 async def dl_chapters_prompt_cb(client, callback_query):
     user_id = callback_query.from_user.id
     user_states[user_id] = WAITING_CHAPTER_INPUT
-    
+
     prompt_text = (
         "╭──〔 <b>Download Chapters</b> 〕──╮\n"
         "<blockquote><b>Send the chapter number you want to download.</b>\n"
@@ -365,30 +403,44 @@ async def dl_all_cb(client, callback_query):
     manga_id = ctx['manga_id']
     info = ctx['info']
     fmt = ctx.get('format', 'pdf')
+    user_id = callback_query.from_user.id
 
     api_class = get_api_class(source)
     all_chapters = await _fetch_and_parse_chapters(api_class, source, manga_id, info)
-    
+
     if not all_chapters:
         await callback_query.answer("No chapters found for this manga.", show_alert=True)
         return
 
-    status_msg = await callback_query.message.reply(f"<i>downloading all {len(all_chapters)} chapters as {fmt.upper()}...</i>")
+    clear_stop_flag(user_id)
+    status_msg = await callback_query.message.reply(
+        f"<i>downloading all {len(all_chapters)} chapters as {fmt.upper()}...</i>",
+        reply_markup=get_stop_markup()
+    )
 
     try:
-        downloader = Downloader(Config) # FIX 2: Added Config
+        downloader = Downloader(Config)
         for chapter in all_chapters:
+            if is_stopped(user_id):
+                break
+
             async with api_class(Config) as api:
                 image_urls = await api.get_chapter_images(chapter['id'])
 
             if not image_urls:
                 continue
 
+            if is_stopped(user_id):
+                break
+
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
                 success = await downloader.download_images(image_urls, tmp_path)
                 if not success:
                     continue
+
+                if is_stopped(user_id):
+                    break
 
                 output_file = downloader.create_chapter_file(
                     chapter_dir=tmp_path,
@@ -400,11 +452,14 @@ async def dl_all_cb(client, callback_query):
 
                 if output_file and output_file.exists():
                     await client.send_document(
-                        chat_id=callback_query.from_user.id,
+                        chat_id=user_id,
                         document=str(output_file),
                         caption=f"<b>{info.get('title')}</b>\nChapter {chapter.get('chapter')} [{fmt.upper()}]"
                     )
-        await status_msg.delete()
+
+        if not is_stopped(user_id):
+            await status_msg.delete()
+        clear_stop_flag(user_id)
     except Exception as e:
         logger.error(f"Download all failed: {e}")
         await status_msg.edit_text(f"error downloading chapters: {e}")
@@ -441,7 +496,7 @@ async def dl_ask_cb(client, callback_query):
             await status_msg.edit_text("no images found for this chapter.")
             return
 
-        downloader = Downloader(Config) # FIX 2: Added Config
+        downloader = Downloader(Config)
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir)
             success = await downloader.download_images(image_urls, tmp_path)
@@ -473,5 +528,5 @@ async def dl_ask_cb(client, callback_query):
         await status_msg.edit_text(f"error downloading chapter: {e}")
 
 @Client.on_inline_query()
-async def inline_search_handler(client, inline_query): 
+async def inline_search_handler(client, inline_query):
     pass
