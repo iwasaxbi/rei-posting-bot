@@ -31,7 +31,7 @@ except Exception as e:
 
 try:
     from Plugins.Sites.mangaforest import MangaForestAPI
-    SITES["MangaForest"] = MangaForestAPI
+# #     SITES["MangaForest"] = MangaForestAPI
 except Exception as e:
     logger.error(f"MangaForest binding error: {e}")
 
@@ -43,13 +43,13 @@ except Exception as e:
 
 try:
     from Plugins.Sites.allmanga import AllMangaAPI
-    SITES["AllManga"] = AllMangaAPI
+# #     SITES["AllManga"] = AllMangaAPI
 except Exception as e:
     logger.error(f"AllManga binding error: {e}")
 
 try:
     from Plugins.Sites.mangakakalot import MangakakalotAPI
-    SITES["Mangakakalot"] = MangakakalotAPI
+# #     SITES["Mangakakalot"] = MangakakalotAPI
 except Exception as e:
     logger.error(f"Mangakakalot binding error: {e}")
 
