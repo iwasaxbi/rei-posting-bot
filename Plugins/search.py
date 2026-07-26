@@ -203,5 +203,82 @@ async def render_manga_page(client, callback_query, user_id, source, manga_id, i
 @Client.on_inline_query()
 async def inline_search_handler(client, inline_query): pass
 
-@Client.on_callback_query(filters.regex("^page_|^nav_back_search$|^fmt_|^dl_ask_|^dl_all$|^custom_dl_start$"))
-async def search_stubs_handler(client, callback_query): pass
+import tempfile
+import os
+
+@Client.on_callback_query(filters.regex("^dl_ask_"))
+async def dl_ask_cb(client, callback_query):
+    idx = int(callback_query.data.split("_")[2])
+    session = await get_session(callback_query.from_user.id)
+    ctx = session.get('ctx')
+    if not ctx:
+        await callback_query.answer("Session expired, please search again.", show_alert=True)
+        return
+
+    source = ctx['source']
+    manga_id = ctx['manga_id']
+    info = ctx['info']
+    fmt = ctx.get('format', 'pdf')
+
+    api_class = get_api_class(source)
+    all_chapters = await _fetch_and_parse_chapters(api_class, source, manga_id, info)
+    if idx >= len(all_chapters):
+        await callback_query.answer("Chapter not found.", show_alert=True)
+        return
+
+    chapter = all_chapters[idx]
+    await callback_query.answer(f"Downloading Chapter {chapter.get('chapter')}...")
+    status_msg = await callback_query.message.reply(f"<i>downloading chapter {chapter.get('chapter')} as {fmt.upper()}...</i>")
+
+    try:
+        async with api_class(Config) as api:
+            image_urls = await api.get_chapter_images(chapter['id'])
+
+        if not image_urls:
+            await status_msg.edit_text("no images found for this chapter.")
+            return
+
+        downloader = Downloader()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            success = await downloader.download_images(image_urls, tmp_path)
+            if not success:
+                await status_msg.edit_text("failed to download chapter images.")
+                return
+
+            output_file = await downloader.create_chapter_file(
+                chapter_dir=tmp_path,
+                manga_title=info.get('title', 'Unknown'),
+                chapter_num=str(chapter.get('chapter', '0')),
+                chapter_title=chapter.get('title', ''),
+                file_type=fmt
+            )
+
+            if not output_file or not output_file.exists():
+                await status_msg.edit_text("failed to create chapter file.")
+                return
+
+            await client.send_document(
+                chat_id=callback_query.from_user.id,
+                document=str(output_file),
+                caption=f"<b>{info.get('title')}</b>\nChapter {chapter.get('chapter')} [{fmt.upper()}]"
+            )
+            await status_msg.delete()
+
+    except Exception as e:
+        logger.error(f"Chapter download failed: {e}")
+        await status_msg.edit_text(f"error downloading chapter: {e}")
+
+
+@Client.on_callback_query(filters.regex("^fmt_"))
+async def fmt_toggle_cb(client, callback_query):
+    new_fmt = callback_query.data.split("_")[1]
+    session = await get_session(callback_query.from_user.id)
+    ctx = session.get('ctx')
+    if not ctx:
+        await callback_query.answer("Session expired.", show_alert=True)
+        return
+    ctx['format'] = new_fmt
+    await update_session(callback_query.from_user.id, ctx=ctx)
+    await callback_query.answer(f"Format set to {new_fmt.upper()}")
+    await render_manga_page(client, callback_query, callback_query.from_user.id, ctx['source'], ctx['manga_id'], ctx['info'], new_fmt, page=0, is_first_load=True)
