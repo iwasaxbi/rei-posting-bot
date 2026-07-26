@@ -5,7 +5,7 @@
 
 from pyrogram import Client, filters, enums
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from Database.database import Seishiro
+from database.database import Seishiro
 from Plugins.helper import admin, get_styled_text, user_states, edit_msg_with_pic
 from Plugins.Settings.input_helper import timeout_handler
 import asyncio

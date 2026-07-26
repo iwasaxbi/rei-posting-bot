@@ -7,7 +7,7 @@ import re
 from pyrogram import Client, filters
 from pyrogram import ContinuePropagation
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from Database.database import Seishiro
+from database.database import Seishiro
 from Plugins.helper import get_styled_text, user_states, edit_msg_with_pic
 
 @Client.on_message(filters.private & filters.text & ~filters.command([]))

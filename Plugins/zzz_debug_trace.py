@@ -72,7 +72,7 @@ def _get_any_client():
 # PATCH TARGET 1 — Database methods used by the monitor
 # ------------------------------------------------------------
 try:
-    from Database.database import Seishiro
+    from database.database import Seishiro
 
     for method in (
         "get_check_interval",

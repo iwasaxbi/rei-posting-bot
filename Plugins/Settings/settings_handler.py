@@ -5,7 +5,7 @@
 
 from pyrogram import Client, filters, enums
 from pyrogram import ContinuePropagation
-from Database.database import Seishiro
+from database.database import Seishiro
 from Plugins.helper import user_states, get_styled_text
 from config import Config
 from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup
