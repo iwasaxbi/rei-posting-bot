@@ -9,7 +9,7 @@ from pathlib import Path
 from pyrogram import Client, filters, enums
 from pyrogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton,
-    InlineQueryResultPhoto, InputMediaPhoto
+    InlineQueryResultPhoto, InputMediaPhoto 
 )
 from config import Config
 from Plugins.downloading import Downloader
@@ -559,19 +559,24 @@ async def inline_search_handler(client, inline_query):
         )
         return
 
+    bot_username = client.me.username
     inline_results = []
     for idx, (source_name, m) in enumerate(combined):
         title = m.get('title', 'Unknown')
         cover_url = m.get('cover_url') or DUMMY_COVER
+        manga_id = m.get('id')
 
         inline_results.append(
             InlineQueryResultPhoto(
-                id=f"{idx}_{source_name}_{m.get('id')}",
+                id=f"{idx}_{source_name}_{manga_id}",
                 photo_url=cover_url,
                 thumb_url=cover_url,
                 title=title,
                 description=f"Source: {source_name}",
-                caption=f"<b>{title}</b>\n<i>Source: {source_name}</i>"
+                caption=f"<b>{title}</b>\n<blockquote>◈ Source: {source_name}</blockquote>",
+                reply_markup=InlineKeyboardMarkup(
+                    [[InlineKeyboardButton("◈ Read Now", url=f"https://t.me/{bot_username}?start=manga_{source_name}_{manga_id}")]]
+                )
             )
         )
 
@@ -580,3 +585,34 @@ async def inline_search_handler(client, inline_query):
         cache_time=1,
         is_gallery=True
     )
+
+@Client.on_callback_query(filters.regex("^dlstart_"))
+async def dlstart_cb(client, callback_query):
+    try:
+        _, source, manga_id = callback_query.data.split("_", 2)
+    except ValueError:
+        await callback_query.answer("Invalid request.", show_alert=True)
+        return
+
+    api_class = get_api_class(source)
+    if not api_class:
+        await callback_query.answer("Source unavailable.", show_alert=True)
+        return
+
+    await callback_query.answer("Loading...")
+
+    try:
+        async with api_class(Config) as api:
+            info = await api.get_manga_info(manga_id)
+    except Exception as e:
+        logger.error(f"dlstart fetch failed: {e}")
+        await callback_query.answer("Failed to load manga.", show_alert=True)
+        return
+
+    if not info:
+        await callback_query.answer("Manga not found.", show_alert=True)
+        return
+
+    default_fmt = await Seishiro.get_config("file_type", "pdf")
+    await update_session(callback_query.from_user.id, ctx={'source': source, 'manga_id': manga_id, 'info': info, 'format': default_fmt})
+    await render_manga_page(client, callback_query, callback_query.from_user.id, source, manga_id, info, default_fmt, page=0, is_first_load=True)

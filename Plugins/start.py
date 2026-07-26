@@ -6,7 +6,7 @@ import logging
 import random
 from pyrogram import Client, filters, enums
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from database.database import Seishiro 
+from database.database import Seishiro
 from config import Config
 from Plugins.helper import edit_msg_with_pic, user_data
 
@@ -23,13 +23,13 @@ async def start_msg(client, message):
             buttons = []
             for ch in missing:
                 buttons.append([InlineKeyboardButton(f"Join {ch['title']}", url=ch['url'])])
-            
+
             if len(message.command) > 1:
                deep_link = message.command[1]
                buttons.append([InlineKeyboardButton("done", url=f"https://t.me/{client.me.username}?start={deep_link}")])
             else:
                buttons.append([InlineKeyboardButton("done", url=f"https://t.me/{client.me.username}?start=True")])
-               
+
             await message.reply_text(
                 "<b>◆ you must join our channels to use this bot</b>\n\n"
                 "<blockquote>Please join the channels below and try again.</blockquote>",
@@ -42,7 +42,7 @@ async def start_msg(client, message):
             payload = message.command[1]
             if payload.startswith("dl_"):
                 chapter_id = payload.replace("dl_", "")
-                
+
                 file_id = await Seishiro.get_chapter_file(chapter_id)
                 if file_id:
                      try:
@@ -52,6 +52,59 @@ async def start_msg(client, message):
                         await message.reply("◆ error sending file. it might have been deleted.")
                 else:
                      await message.reply("◆ file not found or deleted from db.")
+            elif payload.startswith("manga_"):
+                from Plugins.search import get_api_class
+
+                parts = payload.split("_", 2)
+                if len(parts) < 3:
+                    await message.reply("◆ invalid link.")
+                    return
+                _, source, manga_id = parts
+
+                api_class = get_api_class(source)
+                if not api_class:
+                    await message.reply(f"◆ source \"{source}\" unavailable.")
+                    return
+
+                status = await message.reply("◈ fetching manga details...")
+                try:
+                    async with api_class(Config) as api:
+                        info = await api.get_manga_info(manga_id)
+                    if not info:
+                        await status.edit_text("◆ manga not found, it may have been removed.")
+                        return
+                except Exception as e:
+                    logger.error(f"Deep-link fetch failed: {e}")
+                    await status.edit_text(
+                        "◆ could not load this manga.\n\n<blockquote>try searching again.</blockquote>",
+                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◈ Search", switch_inline_query_current_chat="")]]),
+                        parse_mode=enums.ParseMode.HTML
+                    )
+                    return
+
+                title = info.get('title', 'Unknown')
+                cover = info.get('cover_url') or "https://dummyimage.com/150x200/2b2b2b/ffffff.jpg&text=No+Cover"
+
+                buttons = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("◈ Open", callback_data=f"dlstart_{source}_{manga_id}")],
+                    [InlineKeyboardButton("⌂ Home", callback_data="start_menu"), InlineKeyboardButton("⬡ Close", callback_data="stats_close")]
+                ])
+
+                try:
+                    await status.delete()
+                    await message.reply_photo(
+                        photo=cover,
+                        caption=f"<b>{title}</b>\n<blockquote>◈ Source: {source}</blockquote>",
+                        reply_markup=buttons,
+                        parse_mode=enums.ParseMode.HTML
+                    )
+                except Exception as e:
+                    logger.error(f"Deep-link card failed: {e}")
+                    await message.reply_text(
+                        f"<b>{title}</b>\n<blockquote>◈ Source: {source}</blockquote>",
+                        reply_markup=buttons,
+                        parse_mode=enums.ParseMode.HTML
+                    )
             return
 
         try:
@@ -144,7 +197,7 @@ async def set_source_from_home_cb(client, callback_query):
         if user_id not in user_data:
             user_data[user_id] = {}
         user_data[user_id]["source_back_target"] = "start_menu"
-        
+
         from Plugins.main_settings import set_source_menu
         await set_source_menu(client, callback_query)
     except Exception as e:
@@ -184,7 +237,7 @@ async def help_menu(client, callback_query):
             "<blockquote><b>Download or Subscribe</b>\n"
             "Download individual chapters or subscribe to get auto-updates when new chapters are released.</blockquote>\n\n"
             "—————————————————\n"
-            "<b>Updates Channel:</b> @insaneavii" 
+            "<b>Updates Channel:</b> @insaneavii"
         )
         buttons = [[InlineKeyboardButton("« Back", callback_data="start_menu")]]
         await edit_msg_with_pic(callback_query.message, paraphrased, InlineKeyboardMarkup(buttons))
