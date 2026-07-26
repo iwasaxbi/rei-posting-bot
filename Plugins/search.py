@@ -2,6 +2,8 @@ import logging
 import asyncio
 import shutil
 import re
+import tempfile
+import os
 from pathlib import Path
 
 from pyrogram import Client, filters, enums
@@ -31,7 +33,7 @@ except Exception as e:
 
 try:
     from Plugins.Sites.mangaforest import MangaForestAPI
-# #     SITES["MangaForest"] = MangaForestAPI
+#     SITES["MangaForest"] = MangaForestAPI
 except Exception as e:
     logger.error(f"MangaForest binding error: {e}")
 
@@ -43,13 +45,13 @@ except Exception as e:
 
 try:
     from Plugins.Sites.allmanga import AllMangaAPI
-# #     SITES["AllManga"] = AllMangaAPI
+#     SITES["AllManga"] = AllMangaAPI
 except Exception as e:
     logger.error(f"AllManga binding error: {e}")
 
 try:
     from Plugins.Sites.mangakakalot import MangakakalotAPI
-# #     SITES["Mangakakalot"] = MangakakalotAPI
+#     SITES["Mangakakalot"] = MangakakalotAPI
 except Exception as e:
     logger.error(f"Mangakakalot binding error: {e}")
 
@@ -80,6 +82,14 @@ async def _search_one_source(source_name, api_class, query, timeout=6):
     except Exception as e:
         logger.error(f"Search failure on node {source_name}: {e}")
         return source_name, []
+
+async def _fetch_and_parse_chapters(api_class, source, manga_id, info):
+    all_chapters = []
+    async with api_class(Config) as api:
+        fetched = await api.get_manga_chapters(manga_id)
+        if fetched:
+            all_chapters.extend(fetched)
+    return all_chapters
 
 @Client.on_message(filters.command("testsource") & filters.private)
 async def test_source_diagnostic(client, message):
@@ -161,7 +171,9 @@ async def search_command_handler(client, message):
 async def view_search_result_cb(client, callback_query):
     session = await get_session(callback_query.from_user.id)
     results = session.get('search_results')
-    if not results: return
+    if not results:
+        await callback_query.answer("Session expired, search again.", show_alert=True)
+        return
     idx = int(callback_query.data.split("_")[1])
     source, m = results[idx]
     api_class = get_api_class(source)
@@ -171,40 +183,161 @@ async def view_search_result_cb(client, callback_query):
     await update_session(callback_query.from_user.id, ctx={'source': source, 'manga_id': m['id'], 'info': info, 'format': default_fmt})
     await render_manga_page(client, callback_query, callback_query.from_user.id, source, m['id'], info, default_fmt, page=0, is_first_load=True)
 
-async def _fetch_and_parse_chapters(api_class, source, manga_id, info):
-    all_chapters = []
-    async with api_class(Config) as api:
-        fetched = await api.get_manga_chapters(manga_id)
-        if fetched: all_chapters.extend(fetched)
-    return all_chapters
-
 async def render_manga_page(client, callback_query, user_id, source, manga_id, info, fmt='pdf', page=0, is_first_load=False):
-    all_chapters = await _fetch_and_parse_chapters(get_api_class(source), source, manga_id, info)
-    page_chapters = all_chapters[page*10:(page+1)*10]
+    fmt_upper = fmt.upper()
+    title = info.get('title', 'Unknown')
+    status = info.get('status', 'Unknown')
     
-    caption = f"<b>{info['title']}</b>\nSource: {source}\nFormat: {fmt.upper()}"
-    buttons = []
-    if page_chapters:
-        row = []
-        for ch in page_chapters:
-            row.append(InlineKeyboardButton(f"Ch {ch.get('chapter')}", callback_data=f"dl_ask_{all_chapters.index(ch)}"))
-            if len(row) == 2: buttons.append(row); row = []
-        if row: buttons.append(row)
-    
-    buttons.append([InlineKeyboardButton("⌂ Home", callback_data="start_menu")])
-    
+    caption = (
+        f"<b>{title}</b>\n\n"
+        f"╭──〔 <b>Random ✦</b> 〕──╮\n"
+        f"│\n"
+        f"❖ <b>Status:</b> <i>{status}</i>\n"
+        f"❖ <b>Source:</b> <i>{source}</i>\n"
+        f"❖ <b>Format:</b> <i>{fmt_upper}</i>\n"
+        f"│\n"
+        f"╰─────────────────────╯\n\n"
+        f"╭──〔 <b>Format Guide</b> 〕──╮\n"
+        f"│\n"
+        f"➤ <b>PDF:</b> <i>Normal reading on Mobile or Chrome.</i>\n"
+        f"➤ <b>CBZ:</b> <i>Fast reading inside Manga Apps.</i>\n"
+        f"➤ <b>Selection:</b> <i>Click PDF or CBZ button below to change format.</i>\n"
+        f"│\n"
+        f"╰─────────────────────╯\n\n"
+        f"╭──〔 <b>Download Guide</b> 〕──╮\n"
+        f"│\n"
+        f"➤ <b>Single Chapter:</b> <i>Click any Chapter button below.</i>\n"
+        f"➤ <b>Multiple Chapters:</b> <i>Click Download Chapters to enter a range like 10-20.</i>\n"
+        f"➤ <b>Full Manga:</b> <i>Click Download All.</i>\n"
+        f"│\n"
+        f"╰─────────────────────╯"
+    )
+
+    pdf_label = "• PDF" if fmt == "pdf" else "◇ PDF"
+    cbz_label = "• CBZ" if fmt == "cbz" else "◇ CBZ"
+
+    buttons = [
+        [
+            InlineKeyboardButton(pdf_label, callback_data="fmt_pdf"),
+            InlineKeyboardButton(cbz_label, callback_data="fmt_cbz")
+        ],
+        [
+            InlineKeyboardButton("Download Chapters", callback_data="dl_chapters_prompt")
+        ],
+        [
+            InlineKeyboardButton("Download All", callback_data="dl_all")
+        ],
+        [
+            InlineKeyboardButton("← Back", callback_data="start_menu"),
+            InlineKeyboardButton("⌂ Home", callback_data="start_menu"),
+            InlineKeyboardButton("⬡ Close", callback_data="stats_close")
+        ]
+    ]
+
+    markup = InlineKeyboardMarkup(buttons)
+    cover_url = info.get('cover_url') or DUMMY_COVER
+
     if is_first_load:
         try:
             await callback_query.message.delete()
-        except:
+        except Exception:
             pass
-        await client.send_photo(chat_id=user_id, photo=info.get('cover_url') or DUMMY_COVER, caption=caption, reply_markup=InlineKeyboardMarkup(buttons))
+        await client.send_photo(chat_id=user_id, photo=cover_url, caption=caption, reply_markup=markup, parse_mode=enums.ParseMode.HTML)
+    else:
+        try:
+            await callback_query.edit_message_caption(caption=caption, reply_markup=markup, parse_mode=enums.ParseMode.HTML)
+        except Exception:
+            await client.send_photo(chat_id=user_id, photo=cover_url, caption=caption, reply_markup=markup, parse_mode=enums.ParseMode.HTML)
 
-@Client.on_inline_query()
-async def inline_search_handler(client, inline_query): pass
+@Client.on_callback_query(filters.regex("^fmt_"))
+async def fmt_toggle_cb(client, callback_query):
+    new_fmt = callback_query.data.split("_")[1]
+    session = await get_session(callback_query.from_user.id)
+    ctx = session.get('ctx')
+    if not ctx:
+        await callback_query.answer("Session expired.", show_alert=True)
+        return
+    ctx['format'] = new_fmt
+    await update_session(callback_query.from_user.id, ctx=ctx)
+    await callback_query.answer(f"Format set to {new_fmt.upper()}")
+    await render_manga_page(client, callback_query, callback_query.from_user.id, ctx['source'], ctx['manga_id'], ctx['info'], new_fmt, page=0, is_first_load=False)
 
-import tempfile
-import os
+@Client.on_callback_query(filters.regex("^dl_chapters_prompt$"))
+async def dl_chapters_prompt_cb(client, callback_query):
+    user_id = callback_query.from_user.id
+    user_states[user_id] = WAITING_CHAPTER_INPUT
+    
+    prompt_text = (
+        "╭──〔 <b>Download Chapters</b> 〕──╮\n"
+        "│\n"
+        "<b>Send the chapter number you want to download.</b>\n"
+        "You can send a single chapter or a range.\n"
+        "│\n"
+        "❖ <b>Examples:</b>\n"
+        "  <code>5</code> <i>( Chapter 5 )</i>\n"
+        "  <code>10-20</code> <i>( Chapters 10 to 20 )</i>\n"
+        "│\n"
+        "╰─────────────────────╯"
+    )
+    await callback_query.answer()
+    await client.send_message(chat_id=user_id, text=prompt_text, parse_mode=enums.ParseMode.HTML)
+
+@Client.on_callback_query(filters.regex("^dl_all$"))
+async def dl_all_cb(client, callback_query):
+    await callback_query.answer("Fetching all chapters...", show_alert=False)
+    session = await get_session(callback_query.from_user.id)
+    ctx = session.get('ctx')
+    if not ctx:
+        await callback_query.answer("Session expired, please search again.", show_alert=True)
+        return
+
+    source = ctx['source']
+    manga_id = ctx['manga_id']
+    info = ctx['info']
+    fmt = ctx.get('format', 'pdf')
+
+    api_class = get_api_class(source)
+    all_chapters = await _fetch_and_parse_chapters(api_class, source, manga_id, info)
+    
+    if not all_chapters:
+        await callback_query.answer("No chapters found for this manga.", show_alert=True)
+        return
+
+    status_msg = await callback_query.message.reply(f"<i>downloading all {len(all_chapters)} chapters as {fmt.upper()}...</i>")
+
+    try:
+        downloader = Downloader()
+        for chapter in all_chapters:
+            async with api_class(Config) as api:
+                image_urls = await api.get_chapter_images(chapter['id'])
+
+            if not image_urls:
+                continue
+
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                tmp_path = Path(tmp_dir)
+                success = await downloader.download_images(image_urls, tmp_path)
+                if not success:
+                    continue
+
+                output_file = await downloader.create_chapter_file(
+                    chapter_dir=tmp_path,
+                    manga_title=info.get('title', 'Unknown'),
+                    chapter_num=str(chapter.get('chapter', '0')),
+                    chapter_title=chapter.get('title', ''),
+                    file_type=fmt
+                )
+
+                if output_file and output_file.exists():
+                    await client.send_document(
+                        chat_id=callback_query.from_user.id,
+                        document=str(output_file),
+                        caption=f"<b>{info.get('title')}</b>\nChapter {chapter.get('chapter')} [{fmt.upper()}]"
+                    )
+        await status_msg.delete()
+    except Exception as e:
+        logger.error(f"Download all failed: {e}")
+        await status_msg.edit_text(f"error downloading chapters: {e}")
 
 @Client.on_callback_query(filters.regex("^dl_ask_"))
 async def dl_ask_cb(client, callback_query):
@@ -269,16 +402,6 @@ async def dl_ask_cb(client, callback_query):
         logger.error(f"Chapter download failed: {e}")
         await status_msg.edit_text(f"error downloading chapter: {e}")
 
-
-@Client.on_callback_query(filters.regex("^fmt_"))
-async def fmt_toggle_cb(client, callback_query):
-    new_fmt = callback_query.data.split("_")[1]
-    session = await get_session(callback_query.from_user.id)
-    ctx = session.get('ctx')
-    if not ctx:
-        await callback_query.answer("Session expired.", show_alert=True)
-        return
-    ctx['format'] = new_fmt
-    await update_session(callback_query.from_user.id, ctx=ctx)
-    await callback_query.answer(f"Format set to {new_fmt.upper()}")
-    await render_manga_page(client, callback_query, callback_query.from_user.id, ctx['source'], ctx['manga_id'], ctx['info'], new_fmt, page=0, is_first_load=True)
+@Client.on_inline_query()
+async def inline_search_handler(client, inline_query): 
+    pass
