@@ -315,7 +315,7 @@ async def chapter_input_handler(client, message):
                 if not success:
                     continue
 
-                output_file = await downloader.create_chapter_file(
+                output_file = downloader.create_chapter_file(
                     chapter_dir=tmp_path,
                     manga_title=info.get('title', 'Unknown'),
                     chapter_num=str(chapter.get('chapter', '0')),
@@ -390,7 +390,7 @@ async def dl_all_cb(client, callback_query):
                 if not success:
                     continue
 
-                output_file = await downloader.create_chapter_file(
+                output_file = downloader.create_chapter_file(
                     chapter_dir=tmp_path,
                     manga_title=info.get('title', 'Unknown'),
                     chapter_num=str(chapter.get('chapter', '0')),
@@ -449,7 +449,7 @@ async def dl_ask_cb(client, callback_query):
                 await status_msg.edit_text("failed to download chapter images.")
                 return
 
-            output_file = await downloader.create_chapter_file(
+            output_file = downloader.create_chapter_file(
                 chapter_dir=tmp_path,
                 manga_title=info.get('title', 'Unknown'),
                 chapter_num=str(chapter.get('chapter', '0')),
