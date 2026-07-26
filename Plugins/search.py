@@ -186,31 +186,23 @@ async def view_search_result_cb(client, callback_query):
 async def render_manga_page(client, callback_query, user_id, source, manga_id, info, fmt='pdf', page=0, is_first_load=False):
     fmt_upper = fmt.upper()
     title = info.get('title', 'Unknown')
+    short_title = title[:20] + "..." if len(title) > 20 else title
     status = info.get('status', 'Unknown')
     
     caption = (
         f"<b>{title}</b>\n\n"
-        f"╭──〔 <b>Random ✦</b> 〕──╮\n"
-        f"│\n"
-        f"❖ <b>Status:</b> <i>{status}</i>\n"
+        f"╭──〔 <b>{short_title} ✦</b> 〕──╮\n"
+        f"<blockquote>❖ <b>Status:</b> <i>{status}</i>\n"
         f"❖ <b>Source:</b> <i>{source}</i>\n"
-        f"❖ <b>Format:</b> <i>{fmt_upper}</i>\n"
-        f"│\n"
-        f"╰─────────────────────╯\n\n"
+        f"❖ <b>Format:</b> <i>{fmt_upper}</i></blockquote>\n\n"
         f"╭──〔 <b>Format Guide</b> 〕──╮\n"
-        f"│\n"
-        f"➤ <b>PDF:</b> <i>Normal reading on Mobile or Chrome.</i>\n"
+        f"<blockquote>➤ <b>PDF:</b> <i>Normal reading on Mobile or Chrome.</i>\n"
         f"➤ <b>CBZ:</b> <i>Fast reading inside Manga Apps.</i>\n"
-        f"➤ <b>Selection:</b> <i>Click PDF or CBZ button below to change format.</i>\n"
-        f"│\n"
-        f"╰─────────────────────╯\n\n"
+        f"➤ <b>Selection:</b> <i>Click PDF or CBZ button below to change format.</i></blockquote>\n\n"
         f"╭──〔 <b>Download Guide</b> 〕──╮\n"
-        f"│\n"
-        f"➤ <b>Single Chapter:</b> <i>Click any Chapter button below.</i>\n"
+        f"<blockquote>➤ <b>Single Chapter:</b> <i>Click any Chapter button below.</i>\n"
         f"➤ <b>Multiple Chapters:</b> <i>Click Download Chapters to enter a range like 10-20.</i>\n"
-        f"➤ <b>Full Manga:</b> <i>Click Download All.</i>\n"
-        f"│\n"
-        f"╰─────────────────────╯"
+        f"➤ <b>Full Manga:</b> <i>Click Download All.</i></blockquote>"
     )
 
     pdf_label = "• PDF" if fmt == "pdf" else "◇ PDF"
@@ -262,6 +254,88 @@ async def fmt_toggle_cb(client, callback_query):
     await callback_query.answer(f"Format set to {new_fmt.upper()}")
     await render_manga_page(client, callback_query, callback_query.from_user.id, ctx['source'], ctx['manga_id'], ctx['info'], new_fmt, page=0, is_first_load=False)
 
+
+# --- FIX 1: RANGE HANDLER LOGIC ---
+def state_filter(_, __, message):
+    return bool(user_states.get(message.from_user.id) == WAITING_CHAPTER_INPUT)
+
+waiting_chapter_filter = filters.create(state_filter)
+
+@Client.on_message(filters.private & filters.text & waiting_chapter_filter)
+async def chapter_input_handler(client, message):
+    user_id = message.from_user.id
+    user_states[user_id] = None # Clear state to prevent loop
+    
+    user_input = message.text.strip()
+    session = await get_session(user_id)
+    ctx = session.get('ctx')
+    
+    if not ctx:
+        await message.reply("Session expired, please search again.")
+        return
+
+    source = ctx['source']
+    manga_id = ctx['manga_id']
+    info = ctx['info']
+    fmt = ctx.get('format', 'pdf')
+    
+    api_class = get_api_class(source)
+    all_chapters = await _fetch_and_parse_chapters(api_class, source, manga_id, info)
+    
+    selected_chapters = []
+    try:
+        if "-" in user_input:
+            start, end = map(float, user_input.split("-"))
+            selected_chapters = [ch for ch in all_chapters if start <= float(ch.get('chapter', 0)) <= end]
+        else:
+            target = float(user_input)
+            selected_chapters = [ch for ch in all_chapters if float(ch.get('chapter', 0)) == target]
+    except ValueError:
+        await message.reply("❌ Invalid format. Please send a single number (e.g., 5) or a range (e.g., 10-20).")
+        return
+        
+    if not selected_chapters:
+        await message.reply("❌ No chapters found matching that input.")
+        return
+
+    status_msg = await message.reply(f"<i>downloading {len(selected_chapters)} chapters as {fmt.upper()}...</i>")
+    
+    try:
+        downloader = Downloader(Config) # FIX 2: Added Config
+        for chapter in selected_chapters:
+            async with api_class(Config) as api:
+                image_urls = await api.get_chapter_images(chapter['id'])
+
+            if not image_urls:
+                continue
+
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                tmp_path = Path(tmp_dir)
+                success = await downloader.download_images(image_urls, tmp_path)
+                if not success:
+                    continue
+
+                output_file = await downloader.create_chapter_file(
+                    chapter_dir=tmp_path,
+                    manga_title=info.get('title', 'Unknown'),
+                    chapter_num=str(chapter.get('chapter', '0')),
+                    chapter_title=chapter.get('title', ''),
+                    file_type=fmt
+                )
+
+                if output_file and output_file.exists():
+                    await client.send_document(
+                        chat_id=user_id,
+                        document=str(output_file),
+                        caption=f"<b>{info.get('title')}</b>\nChapter {chapter.get('chapter')} [{fmt.upper()}]"
+                    )
+        await status_msg.delete()
+    except Exception as e:
+        logger.error(f"Download chapters failed: {e}")
+        await status_msg.edit_text(f"error downloading chapters: {e}")
+# ----------------------------------
+
+
 @Client.on_callback_query(filters.regex("^dl_chapters_prompt$"))
 async def dl_chapters_prompt_cb(client, callback_query):
     user_id = callback_query.from_user.id
@@ -269,15 +343,11 @@ async def dl_chapters_prompt_cb(client, callback_query):
     
     prompt_text = (
         "╭──〔 <b>Download Chapters</b> 〕──╮\n"
-        "│\n"
-        "<b>Send the chapter number you want to download.</b>\n"
-        "You can send a single chapter or a range.\n"
-        "│\n"
+        "<blockquote><b>Send the chapter number you want to download.</b>\n"
+        "You can send a single chapter or a range.\n\n"
         "❖ <b>Examples:</b>\n"
         "  <code>5</code> <i>( Chapter 5 )</i>\n"
-        "  <code>10-20</code> <i>( Chapters 10 to 20 )</i>\n"
-        "│\n"
-        "╰─────────────────────╯"
+        "  <code>10-20</code> <i>( Chapters 10 to 20 )</i></blockquote>"
     )
     await callback_query.answer()
     await client.send_message(chat_id=user_id, text=prompt_text, parse_mode=enums.ParseMode.HTML)
@@ -306,7 +376,7 @@ async def dl_all_cb(client, callback_query):
     status_msg = await callback_query.message.reply(f"<i>downloading all {len(all_chapters)} chapters as {fmt.upper()}...</i>")
 
     try:
-        downloader = Downloader()
+        downloader = Downloader(Config) # FIX 2: Added Config
         for chapter in all_chapters:
             async with api_class(Config) as api:
                 image_urls = await api.get_chapter_images(chapter['id'])
@@ -371,7 +441,7 @@ async def dl_ask_cb(client, callback_query):
             await status_msg.edit_text("no images found for this chapter.")
             return
 
-        downloader = Downloader()
+        downloader = Downloader(Config) # FIX 2: Added Config
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir)
             success = await downloader.download_images(image_urls, tmp_path)
