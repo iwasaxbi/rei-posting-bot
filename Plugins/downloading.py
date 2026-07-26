@@ -48,6 +48,9 @@ class Downloader:
             await asyncio.sleep(0.25)
 
     async def download_image(self, url: str, output_path: Path, max_retries: int = 3, headers: dict = None) -> bool:
+        if not url:
+            return False
+
         for attempt in range(max_retries):
             try:
                 request_headers = headers if headers else None
@@ -55,12 +58,28 @@ class Downloader:
                     url, headers=request_headers, impersonate=IMPERSONATE
                 )
 
-                if response.status_code == 429:
+                # Guard against NoneType or invalid responses
+                if response is None:
+                    logger.warning(f"Download attempt {attempt + 1}: Received None response for {url}")
                     await asyncio.sleep(2 ** attempt)
                     continue
-                response.raise_for_status()
 
-                content = response.content
+                status_code = getattr(response, "status_code", None)
+                if status_code == 429:
+                    await asyncio.sleep(2 ** attempt)
+                    continue
+                
+                if status_code and status_code >= 400:
+                    logger.error(f"HTTP error {status_code} on attempt {attempt + 1}")
+                    await asyncio.sleep(2 ** attempt)
+                    continue
+
+                content = getattr(response, "content", None)
+                if not content:
+                    logger.warning(f"Empty content on attempt {attempt + 1} for {url}")
+                    await asyncio.sleep(2 ** attempt)
+                    continue
+
                 if len(content) > self.Config.MAX_IMAGE_SIZE:
                     logger.error(f"Image too large: {len(content)} bytes")
                     return False
@@ -68,13 +87,19 @@ class Downloader:
                 async with aiofiles.open(output_path, 'wb') as f:
                     await f.write(content)
                 return True
+
             except Exception as e:
                 logger.error(f"Download failed (attempt {attempt + 1}): {e}")
                 if attempt < max_retries - 1:
                     await asyncio.sleep(2 ** attempt)
+
         return False
 
     async def download_images(self, urls: List[str], output_dir: Path, progress_callback=None, headers: dict = None) -> bool:
+        if not urls:
+            logger.error("No image URLs provided for downloading.")
+            return False
+
         output_dir.mkdir(parents=True, exist_ok=True)
         batch_size = 10
         successful = 0
@@ -97,7 +122,7 @@ class Downloader:
             gc.collect()
             await asyncio.sleep(0.5)
 
-        success_rate = successful / len(urls)
+        success_rate = successful / len(urls) if len(urls) > 0 else 0
         logger.info(f"Downloaded {successful}/{len(urls)} images ({success_rate:.1%})")
         return success_rate >= 0.8
 
@@ -121,14 +146,14 @@ class Downloader:
             with zipfile.ZipFile(cbz_path, 'w', zipfile.ZIP_DEFLATED) as cbz:
                 for idx, img_path in enumerate(final_images):
                     if quality is not None:
-                         try:
-                             with Image.open(img_path) as img:
-                                 if img.mode != 'RGB': img = img.convert('RGB')
-                                 with cbz.open(f"{idx:04d}.jpg", "w") as zf:
-                                     img.save(zf, "JPEG", quality=quality, optimize=True)
-                         except Exception as e:
-                             logger.error(f"CBZ item write failed: {e}")
-                             cbz.write(img_path, arcname=f"{idx:04d}.jpg")
+                        try:
+                            with Image.open(img_path) as img:
+                                if img.mode != 'RGB': img = img.convert('RGB')
+                                with cbz.open(f"{idx:04d}.jpg", "w") as zf:
+                                    img.save(zf, "JPEG", quality=quality, optimize=True)
+                        except Exception as e:
+                            logger.error(f"CBZ item write failed: {e}")
+                            cbz.write(img_path, arcname=f"{idx:04d}.jpg")
                     else:
                         cbz.write(img_path, arcname=f"{idx:04d}.jpg")
 
@@ -217,7 +242,7 @@ class Downloader:
             return False
 
     def create_pdf_v2(self, chapter_dir: Path, manga_title: str, chapter_num: str, chapter_title: str, intro: Path = None, outro: Path = None, quality: int = None, watermark: dict = None, password: str = None) -> Optional[Path]:
-         try:
+        try:
             clean_title = re.sub(r'\[Ch-.*?\]', '', manga_title, flags=re.IGNORECASE)
             clean_title = re.sub(r'\s*-\s*Chapter\s*\d+', '', clean_title, flags=re.IGNORECASE)
             clean_title = clean_title.strip()
@@ -281,9 +306,9 @@ class Downloader:
                 self.apply_password(pdf_path, password)
 
             return pdf_path
-         except Exception as e:
-             logger.error(f"PDF v2 failed: {e}")
-             return None
+        except Exception as e:
+            logger.error(f"PDF v2 failed: {e}")
+            return None
 
     async def download_cover(self, cover_url: str, output_path: Path, headers: dict = None) -> bool:
         if not cover_url:
