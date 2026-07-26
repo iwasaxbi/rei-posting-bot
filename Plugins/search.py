@@ -529,4 +529,54 @@ async def dl_ask_cb(client, callback_query):
 
 @Client.on_inline_query()
 async def inline_search_handler(client, inline_query):
-    pass
+    query = inline_query.query.strip()
+
+    if not query:
+        await inline_query.answer(
+            results=[],
+            cache_time=1,
+            switch_pm_text="Type a manga name to search",
+            switch_pm_parameter="start"
+        )
+        return
+
+    tasks = [_search_one_source(name, cls, query) for name, cls in SITES.items() if cls is not None]
+    results_per_source = await asyncio.gather(*tasks)
+
+    combined = []
+    for source_name, results in results_per_source:
+        for m in results[:MAX_RESULTS_PER_SOURCE]:
+            combined.append((source_name, m))
+
+    combined = combined[:MAX_TOTAL_RESULTS]
+
+    if not combined:
+        await inline_query.answer(
+            results=[],
+            cache_time=1,
+            switch_pm_text=f'No results for "{query}"',
+            switch_pm_parameter="start"
+        )
+        return
+
+    inline_results = []
+    for idx, (source_name, m) in enumerate(combined):
+        title = m.get('title', 'Unknown')
+        cover_url = m.get('cover_url') or DUMMY_COVER
+
+        inline_results.append(
+            InlineQueryResultPhoto(
+                id=f"{idx}_{source_name}_{m.get('id')}",
+                photo_url=cover_url,
+                thumb_url=cover_url,
+                title=title,
+                description=f"Source: {source_name}",
+                caption=f"<b>{title}</b>\n<i>Source: {source_name}</i>"
+            )
+        )
+
+    await inline_query.answer(
+        results=inline_results,
+        cache_time=1,
+        is_gallery=True
+    )
