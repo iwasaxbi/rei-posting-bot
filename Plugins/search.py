@@ -177,12 +177,37 @@ async def view_search_result_cb(client, callback_query):
     idx = int(callback_query.data.split("_")[1])
     source, m = results[idx]
     api_class = get_api_class(source)
+
+    await callback_query.answer("Loading...")
+
     async with api_class(Config) as api:
         info = await api.get_manga_info(m['id'])
+
+    if not info:
+        await callback_query.answer("Manga not found.", show_alert=True)
+        return
+
+    chapters = await _fetch_and_parse_chapters(api_class, source, m['id'], info)
+    if not chapters:
+        try:
+            await callback_query.message.delete()
+        except Exception:
+            pass
+        await client.send_message(
+            chat_id=callback_query.from_user.id,
+            text=(
+                f"<b>{info.get('title', 'Unknown')}</b>\n\n"
+                f"<blockquote>◆ No chapters available on <b>{source}</b> right now.</blockquote>\n"
+                f"Try a different source or search again."
+            ),
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◈ Search", switch_inline_query_current_chat="")]]),
+            parse_mode=enums.ParseMode.HTML
+        )
+        return
+
     default_fmt = await Seishiro.get_config("file_type", "pdf")
     await update_session(callback_query.from_user.id, ctx={'source': source, 'manga_id': m['id'], 'info': info, 'format': default_fmt})
     await render_manga_page(client, callback_query, callback_query.from_user.id, source, m['id'], info, default_fmt, page=0, is_first_load=True)
-
 async def render_manga_page(client, callback_query, user_id, source, manga_id, info, fmt='pdf', page=0, is_first_load=False):
     fmt_upper = fmt.upper()
     title = info.get('title', 'Unknown')
