@@ -329,6 +329,15 @@ async def chapter_input_handler(client, message):
     api_class = get_api_class(source)
     all_chapters = await _fetch_and_parse_chapters(api_class, source, manga_id, info)
 
+    if not all_chapters:
+        await message.reply(
+            f"<b>{info.get('title', 'Unknown')}</b>\n\n"
+            f"<blockquote>◆ Could not fetch chapters right now on <b>{source}</b>.</blockquote>\n"
+            f"This can happen if the source is temporarily slow. Try again in a moment.",
+            parse_mode=enums.ParseMode.HTML
+        )
+        return
+
     selected_chapters = []
     try:
         if "-" in user_input:
