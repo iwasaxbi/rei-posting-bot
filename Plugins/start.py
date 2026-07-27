@@ -38,6 +38,16 @@ async def start_msg(client, message):
             )
             return
 
+        from Plugins.helper import check_share_gate
+        is_unlocked = await check_share_gate(message.from_user.id)
+        if not is_unlocked:
+            await message.reply_text(
+                _build_lock_caption(),
+                reply_markup=_build_lock_buttons(client.me.username),
+                parse_mode=enums.ParseMode.HTML
+            )
+            return
+
         if len(message.command) > 1:
             payload = message.command[1]
             if payload.startswith("dl_"):
@@ -179,6 +189,26 @@ def _build_start_buttons():
     ])
 
 
+def _build_lock_caption():
+    return (
+        f"╭─〔 <b>Unlock Required</b> 〕─╮\n"
+        f"╰───────────────╯\n\n"
+        f"<blockquote>◈ <i>This bot is new — share it with <b>1 friend</b> to unlock full access.</i></blockquote>\n\n"
+        f"◈ <b>Steps</b>\n"
+        f"<blockquote>➤ Tap <b>Share Bot</b> below\n"
+        f"➤ Send it to any one chat\n"
+        f"➤ Tap <b>I've Shared, Unlock</b></blockquote>"
+    )
+
+
+def _build_lock_buttons(bot_username):
+    share_text = f"Check out this manga bot: https://t.me/{bot_username}"
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("◈ Share Bot", url=f"https://t.me/share/url?url={share_text}")],
+        [InlineKeyboardButton("✓ I've Shared, Unlock", callback_data="confirm_share_unlock")]
+    ])
+
+
 @Client.on_callback_query(filters.regex("^start_menu$"))
 async def start_menu_cb(client, callback_query):
     try:
@@ -244,3 +274,32 @@ async def help_menu(client, callback_query):
         await callback_query.answer()
     except Exception as e:
         logger.error(e)
+
+
+@Client.on_callback_query(filters.regex("^confirm_share_unlock$"))
+async def confirm_share_unlock_cb(client, callback_query):
+    try:
+        await Seishiro.unlock_user(callback_query.from_user.id)
+        await callback_query.answer("Unlocked! Enjoy the bot.", show_alert=True)
+
+        caption = _build_start_caption()
+        if hasattr(Config, "PICS") and Config.PICS:
+            START_PIC = random.choice(Config.PICS)
+        else:
+            START_PIC = "https://ibb.co/Y7JxBDPp"
+        buttons = _build_start_buttons()
+
+        try:
+            await callback_query.message.delete()
+        except Exception:
+            pass
+        await client.send_photo(
+            chat_id=callback_query.from_user.id,
+            photo=START_PIC,
+            caption=caption,
+            reply_markup=buttons,
+            parse_mode=enums.ParseMode.HTML
+        )
+    except Exception as e:
+        logger.error(e)
+        await callback_query.answer("Something went wrong, try again.", show_alert=True)

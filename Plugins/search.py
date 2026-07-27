@@ -16,7 +16,7 @@ from Plugins.downloading import Downloader
 from database.database import Seishiro
 from Plugins.helper import (
     edit_msg_with_pic, edit_msg_with_cover, get_styled_text,
-    user_states, user_data, WAITING_CHAPTER_INPUT
+    user_states, user_data, WAITING_CHAPTER_INPUT, check_share_gate
 )
 
 logger = logging.getLogger(__name__)
@@ -57,6 +57,16 @@ except Exception as e:
 
 def get_api_class(source):
     return SITES.get(source)
+
+async def _send_lock_message(client, user_id):
+    from Plugins.start import _build_lock_caption, _build_lock_buttons
+    bot_username = client.me.username
+    await client.send_message(
+        chat_id=user_id,
+        text=_build_lock_caption(),
+        reply_markup=_build_lock_buttons(bot_username),
+        parse_mode=enums.ParseMode.HTML
+    )
 
 ITEMS_PER_PAGE = 10
 MAX_RESULTS_PER_SOURCE = 5
@@ -143,6 +153,9 @@ async def test_source_diagnostic(client, message):
 @Client.on_message(filters.command("search") & filters.private)
 async def search_command_handler(client, message):
     logger.info(f"Standard search hit by user: {message.from_user.id}")
+    if not await check_share_gate(message.from_user.id):
+        await _send_lock_message(client, message.from_user.id)
+        return
     parts = message.text.split(maxsplit=1)
     if len(parts) < 2:
         await message.reply("usage: /search <query>")
@@ -169,6 +182,10 @@ async def search_command_handler(client, message):
 
 @Client.on_callback_query(filters.regex("^viewres_"))
 async def view_search_result_cb(client, callback_query):
+    if not await check_share_gate(callback_query.from_user.id):
+        await callback_query.answer("Please unlock the bot first.", show_alert=True)
+        await _send_lock_message(client, callback_query.from_user.id)
+        return
     session = await get_session(callback_query.from_user.id)
     results = session.get('search_results')
     if not results:
@@ -208,6 +225,7 @@ async def view_search_result_cb(client, callback_query):
     default_fmt = await Seishiro.get_config("file_type", "pdf")
     await update_session(callback_query.from_user.id, ctx={'source': source, 'manga_id': m['id'], 'info': info, 'format': default_fmt})
     await render_manga_page(client, callback_query, callback_query.from_user.id, source, m['id'], info, default_fmt, page=0, is_first_load=True)
+
 async def render_manga_page(client, callback_query, user_id, source, manga_id, info, fmt='pdf', page=0, is_first_load=False):
     fmt_upper = fmt.upper()
     title = info.get('title', 'Unknown')
@@ -268,6 +286,10 @@ async def render_manga_page(client, callback_query, user_id, source, manga_id, i
 
 @Client.on_callback_query(filters.regex("^fmt_"))
 async def fmt_toggle_cb(client, callback_query):
+    if not await check_share_gate(callback_query.from_user.id):
+        await callback_query.answer("Please unlock the bot first.", show_alert=True)
+        await _send_lock_message(client, callback_query.from_user.id)
+        return
     new_fmt = callback_query.data.split("_")[1]
     session = await get_session(callback_query.from_user.id)
     ctx = session.get('ctx')
@@ -310,6 +332,9 @@ waiting_chapter_filter = filters.create(state_filter)
 
 @Client.on_message(filters.private & filters.text & waiting_chapter_filter)
 async def chapter_input_handler(client, message):
+    if not await check_share_gate(message.from_user.id):
+        await _send_lock_message(client, message.from_user.id)
+        return
     user_id = message.from_user.id
     user_states[user_id] = None  # Clear state to prevent loop
 
@@ -410,6 +435,10 @@ async def chapter_input_handler(client, message):
 
 @Client.on_callback_query(filters.regex("^dl_chapters_prompt$"))
 async def dl_chapters_prompt_cb(client, callback_query):
+    if not await check_share_gate(callback_query.from_user.id):
+        await callback_query.answer("Please unlock the bot first.", show_alert=True)
+        await _send_lock_message(client, callback_query.from_user.id)
+        return
     user_id = callback_query.from_user.id
     user_states[user_id] = WAITING_CHAPTER_INPUT
 
@@ -426,6 +455,10 @@ async def dl_chapters_prompt_cb(client, callback_query):
 
 @Client.on_callback_query(filters.regex("^dl_all$"))
 async def dl_all_cb(client, callback_query):
+    if not await check_share_gate(callback_query.from_user.id):
+        await callback_query.answer("Please unlock the bot first.", show_alert=True)
+        await _send_lock_message(client, callback_query.from_user.id)
+        return
     await callback_query.answer("Fetching all chapters...", show_alert=False)
     session = await get_session(callback_query.from_user.id)
     ctx = session.get('ctx')
@@ -500,6 +533,10 @@ async def dl_all_cb(client, callback_query):
 
 @Client.on_callback_query(filters.regex("^dl_ask_"))
 async def dl_ask_cb(client, callback_query):
+    if not await check_share_gate(callback_query.from_user.id):
+        await callback_query.answer("Please unlock the bot first.", show_alert=True)
+        await _send_lock_message(client, callback_query.from_user.id)
+        return
     idx = int(callback_query.data.split("_")[2])
     session = await get_session(callback_query.from_user.id)
     ctx = session.get('ctx')
@@ -563,6 +600,14 @@ async def dl_ask_cb(client, callback_query):
 
 @Client.on_inline_query()
 async def inline_search_handler(client, inline_query):
+    if not await check_share_gate(inline_query.from_user.id):
+        await inline_query.answer(
+            results=[],
+            cache_time=1,
+            switch_pm_text="Unlock bot first — tap here",
+            switch_pm_parameter="start"
+        )
+        return
     query = inline_query.query.strip()
 
     if not query:
@@ -622,6 +667,10 @@ async def inline_search_handler(client, inline_query):
 
 @Client.on_callback_query(filters.regex("^dlstart_"))
 async def dlstart_cb(client, callback_query):
+    if not await check_share_gate(callback_query.from_user.id):
+        await callback_query.answer("Please unlock the bot first.", show_alert=True)
+        await _send_lock_message(client, callback_query.from_user.id)
+        return
     try:
         _, source, manga_id = callback_query.data.split("_", 2)
     except ValueError:

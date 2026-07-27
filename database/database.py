@@ -92,6 +92,28 @@ class Master:
             logging.error(f"Error checking if user {user_id} is banned: {e}")
             return False
 
+    async def is_user_unlocked(self, user_id):
+        try:
+            user = await self.user_data.find_one({"_id": int(user_id)})
+            if user:
+                return user.get("is_unlocked", False)
+            return False
+        except Exception as e:
+            logging.error(f"Error checking unlock status for {user_id}: {e}")
+            return False
+
+    async def unlock_user(self, user_id):
+        try:
+            await self.user_data.update_one(
+                {"_id": int(user_id)},
+                {"$set": {"is_unlocked": True}}
+            )
+            logging.info(f"User {user_id} unlocked")
+            return True
+        except Exception as e:
+            logging.error(f"Error unlocking user {user_id}: {e}")
+            return False
+
     async def ban_user(self, user_id: int, reason: str = None, duration: int = 0) -> bool:
         """Ban a user"""
         try:

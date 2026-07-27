@@ -127,3 +127,10 @@ async def check_fsub(client, user_id):
     except Exception as e:
         logger.error(f"Global FSub structural check broken: {e}")
         return []
+
+async def check_share_gate(user_id):
+    try:
+        return await Seishiro.is_user_unlocked(user_id)
+    except Exception as e:
+        logger.error(f"Share gate check failed for {user_id}: {e}")
+        return True  # fail-open: never lock a user out due to a DB error
