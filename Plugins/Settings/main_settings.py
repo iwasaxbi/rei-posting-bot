@@ -2,7 +2,7 @@
 # Don't Remove Credit
 # Telegram Channel @PROAXBI
 
-from pyrogram import Client, filters
+from pyrogram import Client, filters, enums
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from config import Config
 from database.database import Seishiro
@@ -32,6 +32,9 @@ async def settings_main_menu(client, callback_query):
             [
                 InlineKeyboardButton("✦ Cover Photo", callback_data="set_thumb_btn"), 
                 InlineKeyboardButton("⚙ Text Links", callback_data="set_hyperlink_btn")
+            ],
+            [
+                InlineKeyboardButton("◈ Edit Text", callback_data="edit_text_menu")
             ],
             [
                 InlineKeyboardButton("⌂ Home", callback_data="start_menu"),
@@ -190,3 +193,84 @@ async def set_source_callback(client, callback_query):
     await Seishiro.set_config('manga_source', new_source)
     await callback_query.answer(f"Source set to: {new_source}", show_alert=True)
     await set_source_menu(client, callback_query)
+
+# ==========================================
+# ◈ PREMIUM EDIT TEXT FLOW
+# ==========================================
+
+@Client.on_callback_query(filters.regex("^edit_text_menu$"))
+async def edit_text_menu_cb(client, callback_query):
+    try:
+        buttons = [
+            [InlineKeyboardButton("✦ Start Caption", callback_data="edit_ui_start")],
+            [InlineKeyboardButton("◉ About Menu", callback_data="edit_ui_about")],
+            [InlineKeyboardButton("◇ Help Menu", callback_data="edit_ui_help")],
+            [InlineKeyboardButton("🔒 Lock Text", callback_data="edit_ui_lock")],
+            [
+                InlineKeyboardButton("« Back", callback_data="settings_menu_1"),
+                InlineKeyboardButton("⌂ Home", callback_data="start_menu")
+            ]
+        ]
+        text = (
+            "<blockquote><b>◈ Edit UI Texts</b></blockquote>\n\n"
+            "<blockquote>Select a section below to customize its text. "
+            "HTML formatting is supported.</blockquote>"
+        )
+        await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))
+    except Exception as e:
+        await callback_query.answer("Error opening Edit Text menu")
+
+@Client.on_callback_query(filters.regex("^edit_ui_(start|about|help|lock)$"))
+async def edit_ui_step1(client, callback_query):
+    try:
+        key = callback_query.matches[0].group(1)
+        
+        # Importing default text blocks dynamically from start.py
+        from Plugins.start import _default_start_caption, _default_about_text, _default_help_text, _default_lock_caption
+        
+        defaults = {
+            "start": _default_start_caption(),
+            "about": _default_about_text(),
+            "help": _default_help_text(),
+            "lock": _default_lock_caption()
+        }
+        
+        current_text = await Seishiro.get_ui_text(f"ui_{key}", defaults[key])
+        
+        prompt = (
+            f"╭─〔 <b>Current {key.title()} Text</b> 〕─╮\n"
+            f"╰───────────────╯\n\n"
+            f"{current_text}\n\n"
+            f"◈ <i>Please send the new text for this section below.</i>\n"
+            f"<blockquote>Use the button below to cancel.</blockquote>"
+        )
+        
+        user_id = callback_query.from_user.id
+        if user_id not in user_data:
+            user_data[user_id] = {}
+            
+        from Plugins.helper import user_states
+        user_states[user_id] = {"state": f"waiting_ui_{key}", "msg_id": callback_query.message.id}
+        
+        await edit_msg_with_pic(
+            callback_query.message, 
+            prompt, 
+            InlineKeyboardMarkup([[InlineKeyboardButton("« Cancel", callback_data="edit_text_menu")]])
+        )
+    except Exception as e:
+        await callback_query.answer("Error initiating text edit")
+
+@Client.on_message(filters.private & filters.text & ~filters.command(["start", "help", "cancel"]))
+async def capture_ui_text(client, message):
+    user_id = message.from_user.id
+    from Plugins.helper import user_states
+    
+    if user_id in user_states and user_states[user_id].get("state", "").startswith("waiting_ui_"):
+        state = user_states[user_id]["state"]
+        key = state.replace("waiting_ui_", "")
+        new_text = message.text 
+        
+        await Seishiro.set_ui_text(f"ui_{key}", new_text)
+        del user_states[user_id]
+        
+        await message.reply_text("◈ <i>Text updated successfully.</i>", parse_mode=enums.ParseMode.HTML)

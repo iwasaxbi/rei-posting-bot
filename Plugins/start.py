@@ -13,6 +13,99 @@ from Plugins.helper import edit_msg_with_pic, user_data
 logger = logging.getLogger(__name__)
 logger.info("PLUGIN LOAD: start.py loaded successfully")
 
+# ==========================================
+# ◈ PREMIUM DEFAULT TEXT BLOCKS
+# ==========================================
+
+def _default_start_caption():
+    return (
+        f"╭─〔 <b>Manga Downloader ✦</b> 〕─╮\n"
+        f"╰───────────────╯\n\n"
+        f"<blockquote>◈ <i>Search <b>35</b> platforms instantly</i>       ❞\n"
+        f"◈ <i>Download chapters as <b>PDF</b> or <b>CBZ</b></i></blockquote>"
+    )
+
+def _default_about_text():
+    return (
+        "╭─〔 <b>ABOUT MENU</b> 〕─╮\n"
+        "╰───────────────╯\n\n"
+        "<blockquote>◈ <i>A premium Manga Bot built for Telegram</i>       ❞</blockquote>\n\n"
+        "◈ <b>Info</b>\n"
+        "<blockquote>➤ <b>Dev:</b> V_Sbotmaker       ❞\n"
+        "➤ <b>Ver:</b> 2.0.0\n"
+        "➤ <b>Stack:</b> Python • Pyrogram • MongoDB\n"
+        "➤ <b>Libs:</b> Aiohttp • Pillow</blockquote>"
+    )
+
+def _default_help_text():
+    return (
+        "<b>◆ How to Use</b>\n"
+        "—————————————————\n\n"
+        "<blockquote><b>Search Manga</b>\n"
+        "Send the manga name (e.g. One Piece) to begin.</blockquote>\n\n"
+        "<blockquote><b>Select Source</b>\n"
+        "Choose your preferred language and website from the options.</blockquote>\n\n"
+        "<blockquote><b>Download or Subscribe</b>\n"
+        "Download individual chapters or subscribe to get auto-updates when new chapters are released.</blockquote>\n\n"
+        "—————————————————\n"
+        "<b>Updates Channel:</b> @insaneavii"
+    )
+
+def _default_lock_caption():
+    return (
+        f"╭─〔 <b>Unlock Required</b> 〕─╮\n"
+        f"╰───────────────╯\n\n"
+        f"<blockquote>◈ <i>This bot is new — share it with <b>1 friend</b> to unlock full access.</i></blockquote>\n\n"
+        f"◈ <b>Steps</b>\n"
+        f"<blockquote>➤ Tap <b>Share Bot</b> below\n"
+        f"➤ Send it to any one chat\n"
+        f"➤ Tap <b>I've Shared, Unlock</b></blockquote>"
+    )
+
+# ==========================================
+# ◈ ASYNC FETCHERS
+# ==========================================
+
+async def _build_start_caption():
+    return await Seishiro.get_ui_text("ui_start", _default_start_caption())
+
+async def _build_lock_caption():
+    return await Seishiro.get_ui_text("ui_lock", _default_lock_caption())
+
+def _build_start_buttons():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("◈ Search", switch_inline_query_current_chat=""),
+            InlineKeyboardButton("◈ Sources", callback_data="set_source_from_home")
+        ],
+        [
+            InlineKeyboardButton("◉ About", callback_data="about_menu"),
+            InlineKeyboardButton("◇ Help", callback_data="help_menu")
+        ],
+        [
+            InlineKeyboardButton("◈ Update", url="https://t.me/insaneavii"),
+            InlineKeyboardButton("➤ Support", url="https://t.me/insaneaviii")
+        ],
+        [
+            InlineKeyboardButton("◆ Settings", callback_data="settings_menu")
+        ],
+        [
+            InlineKeyboardButton("⬡ Developer", url="https://t.me/PROAXBI")
+        ]
+    ])
+
+def _build_lock_buttons(bot_username):
+    from urllib.parse import quote
+    share_url = f"https://t.me/{bot_username}"
+    share_text = quote(f"Check out this manga bot: {share_url}")
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("◈ Share Bot", url=f"https://t.me/share/url?url={share_url}&text={quote('Check out this manga bot!')}")],
+        [InlineKeyboardButton("✓ I've Shared, Unlock", callback_data="confirm_share_unlock")]
+    ])
+
+# ==========================================
+# ◈ COMMANDS & CALLBACKS
+# ==========================================
 
 @Client.on_message(filters.command("start"), group=1)
 async def start_msg(client, message):
@@ -25,10 +118,10 @@ async def start_msg(client, message):
                 buttons.append([InlineKeyboardButton(f"Join {ch['title']}", url=ch['url'])])
 
             if len(message.command) > 1:
-               deep_link = message.command[1]
-               buttons.append([InlineKeyboardButton("done", url=f"https://t.me/{client.me.username}?start={deep_link}")])
+                deep_link = message.command[1]
+                buttons.append([InlineKeyboardButton("done", url=f"https://t.me/{client.me.username}?start={deep_link}")])
             else:
-               buttons.append([InlineKeyboardButton("done", url=f"https://t.me/{client.me.username}?start=True")])
+                buttons.append([InlineKeyboardButton("done", url=f"https://t.me/{client.me.username}?start=True")])
 
             await message.reply_text(
                 "<b>◆ you must join our channels to use this bot</b>\n\n"
@@ -42,7 +135,7 @@ async def start_msg(client, message):
         is_unlocked = await check_share_gate(message.from_user.id)
         if not is_unlocked:
             await message.reply_text(
-                _build_lock_caption(),
+                await _build_lock_caption(),
                 reply_markup=_build_lock_buttons(client.me.username),
                 parse_mode=enums.ParseMode.HTML
             )
@@ -129,7 +222,7 @@ async def start_msg(client, message):
         except Exception as db_e:
             logger.error(db_e)
 
-        caption = _build_start_caption()
+        caption = await _build_start_caption()
 
         if hasattr(Config, "PICS") and Config.PICS:
             START_PIC = random.choice(Config.PICS)
@@ -157,64 +250,10 @@ async def start_msg(client, message):
         logger.error(e, exc_info=True)
 
 
-def _build_start_caption():
-    return (
-        f"╭─〔 <b>Manga Downloader ✦</b> 〕─╮\n"
-        f"╰───────────────╯\n\n"
-        f"<blockquote>◈ <i>Search <b>35</b> platforms instantly</i>       ❞\n"
-        f"◈ <i>Download chapters as <b>PDF</b> or <b>CBZ</b></i></blockquote>"
-    )
-
-
-def _build_start_buttons():
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("◈ Search", switch_inline_query_current_chat=""),
-            InlineKeyboardButton("◈ Sources", callback_data="set_source_from_home")
-        ],
-        [
-            InlineKeyboardButton("◉ About", callback_data="about_menu"),
-            InlineKeyboardButton("◇ Help", callback_data="help_menu")
-        ],
-        [
-            InlineKeyboardButton("◈ Update", url="https://t.me/insaneavii"),
-            InlineKeyboardButton("➤ Support", url="https://t.me/insaneaviii")
-        ],
-        [
-            InlineKeyboardButton("◆ Settings", callback_data="settings_menu")
-        ],
-        [
-            InlineKeyboardButton("⬡ Developer", url="https://t.me/PROAXBI")
-        ]
-    ])
-
-
-def _build_lock_caption():
-    return (
-        f"╭─〔 <b>Unlock Required</b> 〕─╮\n"
-        f"╰───────────────╯\n\n"
-        f"<blockquote>◈ <i>This bot is new — share it with <b>1 friend</b> to unlock full access.</i></blockquote>\n\n"
-        f"◈ <b>Steps</b>\n"
-        f"<blockquote>➤ Tap <b>Share Bot</b> below\n"
-        f"➤ Send it to any one chat\n"
-        f"➤ Tap <b>I've Shared, Unlock</b></blockquote>"
-    )
-
-
-def _build_lock_buttons(bot_username):
-    from urllib.parse import quote
-    share_url = f"https://t.me/{bot_username}"
-    share_text = quote(f"Check out this manga bot: {share_url}")
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("◈ Share Bot", url=f"https://t.me/share/url?url={share_url}&text={quote('Check out this manga bot!')}")],
-        [InlineKeyboardButton("✓ I've Shared, Unlock", callback_data="confirm_share_unlock")]
-    ])
-
-
 @Client.on_callback_query(filters.regex("^start_menu$"))
 async def start_menu_cb(client, callback_query):
     try:
-        caption = _build_start_caption()
+        caption = await _build_start_caption()
         buttons = _build_start_buttons()
         await edit_msg_with_pic(callback_query.message, caption, buttons)
         await callback_query.answer()
@@ -230,7 +269,7 @@ async def set_source_from_home_cb(client, callback_query):
             user_data[user_id] = {}
         user_data[user_id]["source_back_target"] = "start_menu"
 
-        from Plugins.main_settings import set_source_menu
+        from Plugins.Settings.main_settings import set_source_menu
         await set_source_menu(client, callback_query)
     except Exception as e:
         logger.error(e)
@@ -239,16 +278,7 @@ async def set_source_from_home_cb(client, callback_query):
 @Client.on_callback_query(filters.regex("^about_menu$"))
 async def about_menu_cb(client, callback_query):
     try:
-        caption = (
-            "╭─〔 <b>ABOUT MENU</b> 〕─╮\n"
-            "╰───────────────╯\n\n"
-            "<blockquote>◈ <i>A premium Manga Bot built for Telegram</i>       ❞</blockquote>\n\n"
-            "◈ <b>Info</b>\n"
-            "<blockquote>➤ <b>Dev:</b> V_Sbotmaker       ❞\n"
-            "➤ <b>Ver:</b> 2.0.0\n"
-            "➤ <b>Stack:</b> Python • Pyrogram • MongoDB\n"
-            "➤ <b>Libs:</b> Aiohttp • Pillow</blockquote>"
-        )
+        caption = await Seishiro.get_ui_text("ui_about", _default_about_text())
         buttons = [[InlineKeyboardButton("« Back", callback_data="start_menu")]]
         await edit_msg_with_pic(callback_query.message, caption, InlineKeyboardMarkup(buttons))
         await callback_query.answer()
@@ -259,20 +289,9 @@ async def about_menu_cb(client, callback_query):
 @Client.on_callback_query(filters.regex("^help_menu$"))
 async def help_menu(client, callback_query):
     try:
-        paraphrased = (
-            "<b>◆ How to Use</b>\n"
-            "—————————————————\n\n"
-            "<blockquote><b>Search Manga</b>\n"
-            "Send the manga name (e.g. One Piece) to begin.</blockquote>\n\n"
-            "<blockquote><b>Select Source</b>\n"
-            "Choose your preferred language and website from the options.</blockquote>\n\n"
-            "<blockquote><b>Download or Subscribe</b>\n"
-            "Download individual chapters or subscribe to get auto-updates when new chapters are released.</blockquote>\n\n"
-            "—————————————————\n"
-            "<b>Updates Channel:</b> @insaneavii"
-        )
+        caption = await Seishiro.get_ui_text("ui_help", _default_help_text())
         buttons = [[InlineKeyboardButton("« Back", callback_data="start_menu")]]
-        await edit_msg_with_pic(callback_query.message, paraphrased, InlineKeyboardMarkup(buttons))
+        await edit_msg_with_pic(callback_query.message, caption, InlineKeyboardMarkup(buttons))
         await callback_query.answer()
     except Exception as e:
         logger.error(e)
@@ -284,7 +303,7 @@ async def confirm_share_unlock_cb(client, callback_query):
         await Seishiro.unlock_user(callback_query.from_user.id)
         await callback_query.answer("Unlocked! Enjoy the bot.", show_alert=True)
 
-        caption = _build_start_caption()
+        caption = await _build_start_caption()
         if hasattr(Config, "PICS") and Config.PICS:
             START_PIC = random.choice(Config.PICS)
         else:

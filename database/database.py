@@ -525,20 +525,10 @@ class Master:
             logging.error(f"Error getting cached manga: {e}")
             return None
 
-    # ------------------------------------------------------------------
-    # Generic short-lived key -> value store. Used by Plugins/search.py to
-    # keep long IDs (manga/chapter URLs) out of Telegram callback_data,
-    # which has a hard 64-byte limit. Backed by Mongo (not an in-memory
-    # dict) so cached search/browse sessions survive bot restarts and
-    # redeploys instead of forcing users to search again.
-    # ------------------------------------------------------------------
     async def set_temp_cache(self, key: str, value, ttl: int = 86400) -> bool:
         try:
             if not getattr(self, '_temp_cache_indexed', False):
                 try:
-                    # expireAfterSeconds=0 + a datetime field = Mongo auto-deletes
-                    # the document exactly at that datetime. Safe to call every
-                    # time; Mongo no-ops if the index already exists.
                     await self.temp_cache.create_index("expires_at", expireAfterSeconds=0)
                 except Exception as e:
                     logging.warning(f"Could not create TTL index on temp_cache: {e}")
@@ -734,10 +724,25 @@ class Master:
             logging.error(f"Error clearing auc: {e}")
             return False
 
+    async def get_ui_text(self, key: str, default: str) -> str:
+        """Fetch custom UI text, fallback to default if not set."""
+        try:
+            doc = await self.database['ui_texts'].find_one({"_id": key})
+            return doc.get("text", default) if doc else default
+        except Exception as e:
+            logging.error(f"Error getting UI text {key}: {e}")
+            return default
 
-Seishiro = Master(Config.DB_URL, Config.DB_NAME)
-
-# CantarellaBots
-# Don't Remove Credit
-# Telegram Channel @CantarellaBots
-# Support group @rexbotschat
+    async def set_ui_text(self, key: str, text: str) -> bool:
+        """Save custom UI text."""
+        try:
+            await self.database['ui_texts'].update_one(
+                {"_id": key},
+                {"$set": {"text": text, "updated_at": datetime.utcnow()}},
+                upsert=True
+            )
+            return True
+        except Exception as e:
+            logging.error(f"Error setting UI text {key}: {e}")
+            return False
+        Seishiro = Master(Config.DB_URL, Config.DB_NAME)
