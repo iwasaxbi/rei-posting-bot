@@ -202,9 +202,11 @@ def _build_lock_caption():
 
 
 def _build_lock_buttons(bot_username):
-    share_text = f"Check out this manga bot: https://t.me/{bot_username}"
+    from urllib.parse import quote
+    share_url = f"https://t.me/{bot_username}"
+    share_text = quote(f"Check out this manga bot: {share_url}")
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("◈ Share Bot", url=f"https://t.me/share/url?url={share_text}")],
+        [InlineKeyboardButton("◈ Share Bot", url=f"https://t.me/share/url?url={share_url}&text={quote('Check out this manga bot!')}")],
         [InlineKeyboardButton("✓ I've Shared, Unlock", callback_data="confirm_share_unlock")]
     ])
 
