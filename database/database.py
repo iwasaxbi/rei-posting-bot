@@ -745,4 +745,4 @@ class Master:
         except Exception as e:
             logging.error(f"Error setting UI text {key}: {e}")
             return False
-        Seishiro = Master(Config.DB_URL, Config.DB_NAME)
+Seishiro = Master(Config.DB_URL, Config.DB_NAME)
