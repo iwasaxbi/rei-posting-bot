@@ -266,11 +266,21 @@ class MangaDexAPI:
             if not data or not data.get('data'):
                 return []
 
+            query_lower = query.strip().lower()
             results = []
             for manga in data['data']:
                 attrs = manga['attributes']
                 title_obj = attrs.get('title', {})
                 title = title_obj.get('en', next(iter(title_obj.values())) if title_obj else 'Unknown')
+
+                alt_titles = []
+                for alt in attrs.get('altTitles', []):
+                    alt_titles.extend(alt.values())
+
+                all_titles = [title] + alt_titles
+                is_relevant = any(query_lower in t.lower() for t in all_titles if t)
+                if not is_relevant:
+                    continue
 
                 # Cover was missing here before - search_manga returned only
                 # {id, title}, so inline_search_handler's m.get('cover_url')
