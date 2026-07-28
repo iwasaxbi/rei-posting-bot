@@ -134,12 +134,12 @@ async def start_msg(client, message):
             if temp_row:
                 buttons.append(temp_row)
 
-            # Upgraded CTA (Call to Action) Button
+            # Premium CTA Button (Smart Callback)
             if len(message.command) > 1:
                 deep_link = message.command[1]
-                buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", url=f"https://t.me/{client.me.username}?start={deep_link}")])
+                buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", callback_data=f"fsub_verify_{deep_link}")])
             else:
-                buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", url=f"https://t.me/{client.me.username}?start=True")])
+                buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", callback_data="fsub_verify_none")])
 
             # Fetch custom FSub photo
             fsub_pic = await _get_menu_photo("fsub")
@@ -350,3 +350,42 @@ async def confirm_share_unlock_cb(client, callback_query):
     except Exception as e:
         logger.error(e)
         await callback_query.answer("Something went wrong, try again.", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^fsub_verify_(.*)$"))
+async def fsub_verify_cb(client, callback_query):
+    try:
+        deep_link = callback_query.matches[0].group(1)
+        
+        # 1. Background me check karega ki user ne sachme join kiya ya nahi
+        from Plugins.helper import check_fsub
+        missing = await check_fsub(client, callback_query.from_user.id)
+        if missing:
+            await callback_query.answer("❌ You haven't joined all channels yet! Please join first.", show_alert=True)
+            return
+            
+        await callback_query.answer("✅ Verified successfully!", show_alert=False)
+        
+        # 2. Warning message ko delete karega clean UI ke liye
+        try:
+            await callback_query.message.delete()
+        except Exception:
+            pass
+        
+        # 3. Message object ko modify karke Start command ko auto-trigger karega
+        mock_message = callback_query.message
+        mock_message.from_user = callback_query.from_user
+        
+        if deep_link != "none":
+            mock_message.command = ["start", deep_link]
+            mock_message.text = f"/start {deep_link}"
+        else:
+            mock_message.command = ["start"]
+            mock_message.text = "/start"
+            
+        # Bina /start type kiye aage ka flow chala dega
+        await start_msg(client, mock_message)
+        
+    except Exception as e:
+        logger.error(f"FSub verify error: {e}")
+        await callback_query.answer("Something went wrong, please send /start again.", show_alert=True)
