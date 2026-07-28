@@ -8,7 +8,7 @@ from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from database.database import Seishiro
 from Plugins.helper import get_styled_text, user_states, edit_msg_with_pic
 from Plugins.Settings.input_helper import timeout_handler
-from Plugins.Settings.main_settings import settings_main_menu_2
+from Plugins.Settings.main_settings import admin_panel_2
 import asyncio
 from config import Config
 
@@ -23,7 +23,7 @@ async def admin_menu_cb(client, callback_query):
         "<b>👮‍♂️ Admin Controls</b>\n\n"
         "Manage bot administrators and other restricted settings."
     )
-    
+
     buttons = [
         [
             InlineKeyboardButton("add admin ➕", callback_data="admin_add_btn"),
@@ -50,7 +50,7 @@ async def admin_menu_cb(client, callback_query):
             InlineKeyboardButton("⬅ back", callback_data="settings_menu_2")
         ]
     ]
-    
+
     await edit_msg_with_pic(
         message=callback_query.message,
         text=text,
@@ -111,7 +111,7 @@ async def list_admins_cb(client, callback_query):
     try:
         admins = await Seishiro.get_admins()
         list_text = f"<b>👮‍♂️ admin list:</b>\n\n"
-        
+
         try:
              # Fixed: Config.user_id converted to standard uppercase Config.USER_ID
              owner = await client.get_users(Config.USER_ID)
@@ -127,13 +127,13 @@ async def list_admins_cb(client, callback_query):
             except Exception:
                 name = "Unknown"
             list_text += f"• {name} (`{uid}`)\n"
-        
+
         buttons = [[InlineKeyboardButton("⬅ back", callback_data="admin_menu_btn")]]
         await edit_msg_with_pic(callback_query.message, get_styled_text(list_text), InlineKeyboardMarkup(buttons))
     except Exception as e:
         await callback_query.answer(f"Error: {e}", show_alert=True)
 
-        
+
 @Client.on_callback_query(filters.regex("^fsub_config_btn$"))
 async def fsub_config_menu(client, callback_query):
     channels = await Seishiro.get_fsub_channels()
@@ -146,12 +146,12 @@ async def fsub_config_menu(client, callback_query):
             buttons.append([InlineKeyboardButton(f"{status} {chat.title}", callback_data=f"rfs_ch_{cid}")])
         except Exception:
              buttons.append([InlineKeyboardButton(f"Invalid {cid}", callback_data=f"rfs_ch_{cid}")])
-    
+
     if not buttons:
         buttons.append([InlineKeyboardButton("no channels found", callback_data="no_channels")])
-        
+
     buttons.append([InlineKeyboardButton("⬅ back", callback_data="admin_menu_btn")])
-        
+
     await edit_msg_with_pic(callback_query.message, get_styled_text("<b>📢 FSub Configuration</b>\nTap to toggle Mode."), InlineKeyboardMarkup(buttons))
 
 @Client.on_callback_query(filters.regex("^admin_view_wm_btn$"))
@@ -168,7 +168,7 @@ async def view_wm_cb(client, callback_query):
             )
         else:
             text = "<b>💧 watermark:</b> not set"
-            
+
         buttons = [[InlineKeyboardButton("⬅ back", callback_data="admin_menu_btn")]]
         await edit_msg_with_pic(callback_query.message, get_styled_text(text), InlineKeyboardMarkup(buttons))
     except Exception as e:
@@ -228,7 +228,7 @@ async def admin_channels_cb(client, callback_query):
 
         dump_str = await get_name(dump_id)
         update_str = await get_name(update_id)
-        
+
         auto_text = ""
         if auto_chs:
             for c in auto_chs:
@@ -244,7 +244,7 @@ async def admin_channels_cb(client, callback_query):
             f"<b>📢 Update Channel:</b>\n➥ {update_str}\n\n"
             f"<b>🤖 Auto-Update Channels:</b>{auto_text}"
         )
-        
+
         buttons = [[InlineKeyboardButton("⬅ back", callback_data="admin_menu_btn")]]
         await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))
     except Exception as e:
