@@ -40,12 +40,15 @@ def get_random_pic():
         return random.choice(Config.PICS)
     return "https://ibb.co/mVkSySr7"
 
-async def edit_msg_with_pic(message, text, buttons):
+# ─── NAYA UPDATED FUNCTION YAHAN HAI ───
+async def edit_msg_with_pic(message, text, buttons, pic_url=None):
     """
-    Edits the message text while preserving the existing media frame structurally.
+    Edits the message text and optionally the media structurally.
     Prevents visual layout fragmentation during state transitions.
     """
-    pic = message.photo.file_id if message.photo else get_random_pic()
+    # Agar nayi photo (pic_url) aayi hai toh wo use hogi, warna purani wali hi rahegi
+    pic = pic_url or (message.photo.file_id if message.photo else get_random_pic())
+    
     try:
         if message.photo:
             await message.edit_media(
@@ -67,7 +70,7 @@ async def edit_msg_with_pic(message, text, buttons):
              await message.reply_photo(pic, caption=text, reply_markup=buttons, parse_mode=enums.ParseMode.HTML)
         except Exception as err:
              logger.error(f"Failed infrastructure frame deployment: {err}")
-
+# ───────────────────────────────────────
 
 async def edit_msg_with_cover(message, text, buttons, cover_url=None):
     pic = cover_url or get_random_pic()
