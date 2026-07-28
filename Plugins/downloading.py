@@ -223,6 +223,8 @@ class Downloader:
 
     def create_pdf_v2(self, chapter_dir: Path, manga_title: str, chapter_num: str, chapter_title: str, intro: Path = None, outro: Path = None, quality: int = None, watermark: dict = None, password: str = None) -> Optional[Path]:
         try:
+            import shutil
+            
             clean_title = re.sub(r'\[Ch-.*?\]', '', manga_title, flags=re.IGNORECASE)
             clean_title = re.sub(r'\s*-\s*Chapter\s*\d+', '', clean_title, flags=re.IGNORECASE)
             clean_title = clean_title.strip()
@@ -245,40 +247,100 @@ class Downloader:
             if not final_images:
                 return None
 
-            q = quality if quality is not None else 65  # Safe fixed quality to bypass loops
+            q = quality if quality is not None else 70
+            target_width = 850
+            page_height = 3200
 
-            # ─── PREMIUM FIX: Generator Streaming (0% RAM Bloat) ───
-            # Ye function ek time pe sirf ek image load karega aur direct disk pe push karega
-            def page_generator():
-                for img_path in final_images[1:]:
-                    with Image.open(img_path) as img:
-                        if img.mode != 'RGB':
-                            img = img.convert('RGB')
-                        if watermark:
-                            img = self.apply_watermark(img, watermark)
-                        yield img
+            # ─── PREMIUM FIX: Disk-Based Stitching & Merging (0% RAM Crash) ───
+            sliced_dir = chapter_dir / "temp_pdf_slices"
+            sliced_dir.mkdir(parents=True, exist_ok=True)
+            temp_pdf_files = []
+            page_counter = 0
 
-            # Fast Direct-to-Disk Writing
-            with Image.open(final_images[0]) as first_page:
-                if first_page.mode != 'RGB':
-                    first_page = first_page.convert('RGB')
-                if watermark:
-                    first_page = self.apply_watermark(first_page, watermark)
+            canvas = Image.new('RGB', (target_width, page_height), 'white')
+            canvas_y = 0
+
+            def flush_canvas(y_filled):
+                nonlocal canvas, canvas_y, page_counter
+                if y_filled <= 0:
+                    canvas.close()
+                    canvas = Image.new('RGB', (target_width, page_height), 'white')
+                    canvas_y = 0
+                    return
                 
-                first_page.save(
-                    pdf_path, "PDF",
-                    resolution=150.0,
-                    save_all=True,
-                    append_images=page_generator(),
-                    quality=q,
-                    optimize=True
-                )
-            # ────────────────────────────────────────────────────────
+                # Crop the filled portion
+                page = canvas.crop((0, 0, target_width, y_filled))
+                
+                # Save as a single-page PDF to disk immediately (Frees RAM instantly)
+                temp_pdf = sliced_dir / f"slice_{page_counter:04d}.pdf"
+                page.save(temp_pdf, "PDF", resolution=150.0, quality=q, optimize=True)
+                temp_pdf_files.append(temp_pdf)
+                
+                page_counter += 1
+                page.close()
+                canvas.close()
+                
+                # Reset canvas
+                canvas = Image.new('RGB', (target_width, page_height), 'white')
+                canvas_y = 0
 
-            gc.collect()
+            for img_path in final_images:
+                with Image.open(img_path) as img:
+                    if img.mode != 'RGB':
+                        img = img.convert('RGB')
+                    
+                    if img.width != target_width:
+                        ratio = target_width / img.width
+                        new_height = int(img.height * ratio)
+                        img = img.resize((target_width, new_height), Image.Resampling.LANCZOS)
+                    
+                    if watermark:
+                        img = self.apply_watermark(img, watermark)
+
+                    img_remaining_y = 0
+                    img_h = img.height
+
+                    while img_remaining_y < img_h:
+                        space_left = page_height - canvas_y
+                        chunk_h = min(space_left, img_h - img_remaining_y)
+
+                        if chunk_h > 0:
+                            crop = img.crop((0, img_remaining_y, target_width, img_remaining_y + chunk_h))
+                            canvas.paste(crop, (0, canvas_y))
+                            crop.close()
+                            canvas_y += chunk_h
+                            img_remaining_y += chunk_h
+
+                        if canvas_y >= page_height:
+                            flush_canvas(canvas_y)
+                
+                # Force Python to clear RAM after every raw image
+                gc.collect()
+
+            if canvas_y > 0:
+                flush_canvas(canvas_y)
+            else:
+                canvas.close()
+
+            if not temp_pdf_files:
+                return None
+
+            # ─── FINAL STEP: Merge all temp PDFs directly from Hard Disk ───
+            merger = pypdf.PdfWriter()
+            for tmp_pdf in temp_pdf_files:
+                merger.append(tmp_pdf)
 
             if password:
-                self.apply_password(pdf_path, password)
+                merger.encrypt(password)
+
+            with open(pdf_path, "wb") as f:
+                merger.write(f)
+
+            merger.close()
+
+            # Cleanup temp files and dump memory
+            shutil.rmtree(sliced_dir, ignore_errors=True)
+            gc.collect()
 
             return pdf_path
         except Exception as e:
