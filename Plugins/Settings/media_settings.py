@@ -40,7 +40,7 @@ async def get_banner_menu(client):
         ],
         [InlineKeyboardButton("🔍 Show Banner 2", callback_data="show_banner_2")],
         [
-            InlineKeyboardButton("⬅️ Back", callback_data="settings_menu_1"),
+            InlineKeyboardButton("⬅️ Back", callback_data="admin_panel_2"),
             InlineKeyboardButton("❄️ Close", callback_data="stats_close")
         ]
     ]
@@ -114,7 +114,7 @@ async def set_caption_cb(client, callback_query):
             InlineKeyboardButton("Delete 🗑️", callback_data="del_caption_btn")
         ],
         [
-            InlineKeyboardButton("⬅️ Back", callback_data="settings_menu_1"),
+            InlineKeyboardButton("⬅️ Back", callback_data="admin_panel_2"),
             InlineKeyboardButton("❄️ Close", callback_data="stats_close")
         ]
     ]
@@ -164,7 +164,7 @@ async def sticker_placeholder(client, callback_query):
     )
     user_states[callback_query.from_user.id] = {"state": f"waiting_{key}"}
     
-    buttons = [[InlineKeyboardButton("❌ Cancel", callback_data="settings_menu_1")]]
+    buttons = [[InlineKeyboardButton("❌ Cancel", callback_data="admin_panel_2")]]
     await callback_query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(buttons), parse_mode=enums.ParseMode.HTML)
     asyncio.create_task(timeout_handler(client, callback_query.message, callback_query.from_user.id, f"waiting_{key}"))
 
@@ -178,7 +178,7 @@ async def update_text_cb(client, callback_query):
     )
     user_states[callback_user_id := callback_query.from_user.id] = {"state": "waiting_update_text"}
     
-    buttons = [[InlineKeyboardButton("❌ Cancel", callback_data="settings_menu_2")]]
+    buttons = [[InlineKeyboardButton("❌ Cancel", callback_data="admin_panel_2")]]
     await callback_query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(buttons), parse_mode=enums.ParseMode.HTML)
     asyncio.create_task(timeout_handler(client, callback_query.message, callback_user_id, "waiting_update_text"))
 
@@ -192,6 +192,6 @@ async def set_thumb_cb(client, callback_query):
     )
     user_states[callback_query.from_user.id] = {"state": "waiting_thumb"}
     
-    buttons = [[InlineKeyboardButton("❌ Cancel", callback_data="settings_menu_1")]]
+    buttons = [[InlineKeyboardButton("❌ Cancel", callback_data="admin_panel_2")]]
     await callback_query.message.edit_text(text, reply_markup=InlineKeyboardMarkup(buttons), parse_mode=enums.ParseMode.HTML)
     asyncio.create_task(timeout_handler(client, callback_query.message, callback_query.from_user.id, "waiting_thumb"))

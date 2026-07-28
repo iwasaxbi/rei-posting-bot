@@ -278,7 +278,7 @@ async def set_fsub_menu_cb(client, callback_query):
     buttons = [
         [InlineKeyboardButton("➕ add", callback_data="fsub_add_input")],
         [InlineKeyboardButton("➖ remove", callback_data="fsub_rem_input")],
-        [InlineKeyboardButton("⬅ back", callback_data="settings_menu_2")]
+        [InlineKeyboardButton("⬅ back", callback_data="admin_panel_2")]
     ]
     await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))
 
@@ -310,7 +310,7 @@ async def set_watermark_menu_cb(client, callback_query):
         [InlineKeyboardButton("✏️ Set Text", callback_data="wm_set_text")],
         [InlineKeyboardButton("🎨 Set Color", callback_data="wm_set_color")],
         [InlineKeyboardButton("👁 Set Opacity", callback_data="wm_set_opacity")],
-        [InlineKeyboardButton("⬅ back", callback_data="settings_menu_2")]
+        [InlineKeyboardButton("⬅ back", callback_data="admin_panel_2")]
     ]
     await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))
 
@@ -348,5 +348,5 @@ async def view_progress_cb(client, callback_query):
     else:
         text = get_styled_text(f"<b>📊 Current Progress</b>\n\n<code>{state}</code>")
 
-    buttons = [[InlineKeyboardButton("⬅ back", callback_data="settings_menu_2")]]
+    buttons = [[InlineKeyboardButton("⬅ back", callback_data="admin_panel_2")]]
     await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))

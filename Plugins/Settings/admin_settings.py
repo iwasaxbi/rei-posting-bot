@@ -47,7 +47,7 @@ async def admin_menu_cb(client, callback_query):
             InlineKeyboardButton("channels ", callback_data="admin_channels_btn")
         ],
         [
-            InlineKeyboardButton("⬅ back", callback_data="settings_menu_2")
+            InlineKeyboardButton("⬅ back", callback_data="admin_panel_2")
         ]
     ]
 
