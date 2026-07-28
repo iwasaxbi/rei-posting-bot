@@ -41,7 +41,6 @@ class Downloader:
             await asyncio.sleep(0.25)
 
     async def download_image(self, url: str, output_path: Path, max_retries: int = 3, headers: dict = None) -> bool:
-        # CRASH-PROOF FIX: Auto-initialize session if it is None
         if self.session is None:
             self.session = AsyncSession(
                 impersonate=IMPERSONATE,
@@ -146,7 +145,6 @@ class Downloader:
             return None
 
     def create_chapter_file(self, chapter_dir: Path, manga_title: str, chapter_num: str, chapter_title: str, file_type: str = "pdf", intro: Path = None, outro: Path = None, quality: int = None, watermark: dict = None, password: str = None) -> Optional[Path]:
-        """Dispatcher for creating chapter file based on type"""
         if file_type.lower() == "cbz":
             return self.create_cbz(chapter_dir, manga_title, chapter_num, chapter_title, intro, outro, quality)
         else:
@@ -202,7 +200,6 @@ class Downloader:
             return img
 
     def apply_password(self, pdf_path: Path, password: str) -> bool:
-        """Apply password protection to PDF"""
         if not password: return True
         try:
             reader = pypdf.PdfReader(pdf_path)
@@ -259,13 +256,6 @@ class Downloader:
             target_width = 850
             page_height = 3200
 
-            # Memory-safe streaming stitcher: instead of loading every panel
-            # for the whole chapter into RAM at once (which caused OOM
-            # crashes on Railway's ~1GB limit for long chapters), we keep
-            # only ONE page-sized canvas in memory at a time. Each source
-            # image is opened, resized, pasted onto the current canvas, then
-            # immediately closed before moving to the next one. A canvas is
-            # flushed to a finished page and freed as soon as it's full.
             saved_pages = []
             canvas = Image.new('RGB', (target_width, page_height), 'white')
             canvas_y = 0
@@ -326,13 +316,8 @@ class Downloader:
             first_page = saved_pages[0]
             rest_pages = saved_pages[1:]
 
-            # Save with the requested quality first, then check the actual
-            # output size. If it's still over budget (long chapters with many
-            # panels can add up even at moderate quality), step quality down
-            # and re-save until it fits - this guarantees the final file
-            # stays under the target regardless of chapter length, instead
-            # of just hoping a fixed quality number is "usually" small enough.
-            max_size_bytes = 5 * 1024 * 1024  # 5 MB
+            # ─── PREMIUM FIX: 48 MB Safe Limit (Avoids infinite compression loops) ───
+            max_size_bytes = 48 * 1024 * 1024  
             current_quality = q
 
             first_page.save(
@@ -344,7 +329,7 @@ class Downloader:
                 optimize=True
             )
 
-            while pdf_path.stat().st_size > max_size_bytes and current_quality > 55:
+            while pdf_path.stat().st_size > max_size_bytes and current_quality > 35:
                 current_quality -= 10
                 logger.info(f"PDF over size limit, retrying at quality={current_quality}")
                 first_page.save(
@@ -356,8 +341,11 @@ class Downloader:
                     optimize=True
                 )
 
+            # ─── PREMIUM FIX: Aggressive RAM Clearing to prevent crashes ───
             for p in saved_pages:
                 p.close()
+            saved_pages.clear()
+            gc.collect()
 
             if password:
                 self.apply_password(pdf_path, password)
