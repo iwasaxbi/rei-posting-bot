@@ -252,14 +252,38 @@ class Downloader:
             final_images.extend(img_files)
             if outro and outro.exists(): final_images.append(outro)
 
-            q = quality if quality is not None else 85
+            if not final_images:
+                return None
 
-            # Normalize every panel to a common width first - source images
-            # from different pages/CDNs often differ slightly in width, and
-            # stitching mismatched widths would leave jagged edges or force
-            # ugly letterboxing on the narrower ones.
+            q = quality if quality is not None else 85
             target_width = 1000
-            loaded_imgs = []
+            page_height = 3200
+
+            # Memory-safe streaming stitcher: instead of loading every panel
+            # for the whole chapter into RAM at once (which caused OOM
+            # crashes on Railway's ~1GB limit for long chapters), we keep
+            # only ONE page-sized canvas in memory at a time. Each source
+            # image is opened, resized, pasted onto the current canvas, then
+            # immediately closed before moving to the next one. A canvas is
+            # flushed to a finished page and freed as soon as it's full.
+            saved_pages = []
+            canvas = Image.new('RGB', (target_width, page_height), 'white')
+            canvas_y = 0
+
+            def flush_canvas(y_filled):
+                nonlocal canvas, canvas_y
+                if y_filled <= 0:
+                    canvas.close()
+                    canvas = Image.new('RGB', (target_width, page_height), 'white')
+                    canvas_y = 0
+                    return
+                page = canvas.crop((0, 0, target_width, y_filled))
+                saved_pages.append(page.copy())
+                page.close()
+                canvas.close()
+                canvas = Image.new('RGB', (target_width, page_height), 'white')
+                canvas_y = 0
+
             for img_path in final_images:
                 img = Image.open(img_path)
                 if img.mode != 'RGB':
@@ -270,45 +294,37 @@ class Downloader:
                     img = img.resize((target_width, new_height), Image.Resampling.LANCZOS)
                 if watermark:
                     img = self.apply_watermark(img, watermark)
-                loaded_imgs.append(img)
 
-            if not loaded_imgs:
-                return None
+                img_remaining_y = 0
+                img_h = img.height
 
-            # Stitch every panel into one continuous vertical strip - this is
-            # what makes the chapter read like the original webtoon scroll
-            # instead of getting chopped into one PDF page per downloaded
-            # image (which is what made chapters feel "broken" before).
-            total_height = sum(img.height for img in loaded_imgs)
-            full_strip = Image.new('RGB', (target_width, total_height), 'white')
-            y_offset = 0
-            for img in loaded_imgs:
-                full_strip.paste(img, (0, y_offset))
-                y_offset += img.height
+                while img_remaining_y < img_h:
+                    space_left = page_height - canvas_y
+                    chunk_h = min(space_left, img_h - img_remaining_y)
+
+                    if chunk_h > 0:
+                        crop = img.crop((0, img_remaining_y, target_width, img_remaining_y + chunk_h))
+                        canvas.paste(crop, (0, canvas_y))
+                        crop.close()
+                        canvas_y += chunk_h
+                        img_remaining_y += chunk_h
+
+                    if canvas_y >= page_height:
+                        flush_canvas(canvas_y)
+
                 img.close()
+                gc.collect()
 
-            # Slice the strip back into page-sized chunks so the PDF stays
-            # readable/scrollable in normal viewers instead of being one
-            # absurdly tall page. ~3200px per page at this width keeps a
-            # roughly A4-like proportion (matches the "4 pages per chapter"
-            # reference format) while never cutting through the middle of a
-            # speech bubble more than a single-panel PDF already would.
-            page_height = 3200
-            pages = []
-            y = 0
-            while y < total_height:
-                slice_height = min(page_height, total_height - y)
-                page_img = full_strip.crop((0, y, target_width, y + slice_height))
-                pages.append(page_img)
-                y += slice_height
+            if canvas_y > 0:
+                flush_canvas(canvas_y)
+            else:
+                canvas.close()
 
-            full_strip.close()
-
-            if not pages:
+            if not saved_pages:
                 return None
 
-            first_page = pages[0]
-            rest_pages = pages[1:]
+            first_page = saved_pages[0]
+            rest_pages = saved_pages[1:]
 
             first_page.save(
                 pdf_path, "PDF",
@@ -319,7 +335,7 @@ class Downloader:
                 optimize=True
             )
 
-            for p in pages:
+            for p in saved_pages:
                 p.close()
 
             if password:
