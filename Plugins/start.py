@@ -107,7 +107,6 @@ def _build_start_buttons():
 def _build_lock_buttons(bot_username):
     from urllib.parse import quote
     share_url = f"https://t.me/{bot_username}"
-    share_text = quote(f"Check out this manga bot: {share_url}")
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("◈ Share Bot", url=f"https://t.me/share/url?url={share_url}&text={quote('Check out this manga bot!')}")],
         [InlineKeyboardButton("✓ I've Shared, Unlock", callback_data="confirm_share_unlock")]
@@ -133,13 +132,21 @@ async def start_msg(client, message):
             else:
                 buttons.append([InlineKeyboardButton("done", url=f"https://t.me/{client.me.username}?start=True")])
 
-            await message.reply_text(
+            # ─── NAYA FSUB PHOTO LOGIC YAHAN HAI ───
+            fsub_pic = await _get_menu_photo("fsub")
+            fsub_caption = (
                 "<b>◆ you must join our channels to use this bot</b>\n\n"
-                "<blockquote>Please join the channels below and try again.</blockquote>",
+                "<blockquote>Please join the channels below and try again.</blockquote>"
+            )
+            
+            await message.reply_photo(
+                photo=fsub_pic,
+                caption=fsub_caption,
                 reply_markup=InlineKeyboardMarkup(buttons),
                 parse_mode=enums.ParseMode.HTML
             )
             return
+            # ───────────────────────────────────────
 
         from Plugins.helper import check_share_gate
         is_unlocked = await check_share_gate(message.from_user.id)
@@ -233,11 +240,7 @@ async def start_msg(client, message):
             logger.error(db_e)
 
         caption = await _build_start_caption()
-
-        # ─── NAYA CODE YAHAN HAI ───
         START_PIC = await _get_menu_photo("start")
-        # ───────────────────────────
-
         buttons = _build_start_buttons()
 
         try:
@@ -263,9 +266,9 @@ async def start_msg(client, message):
 async def start_menu_cb(client, callback_query):
     try:
         caption = await _build_start_caption()
+        pic = await _get_menu_photo("start")  # Photo fetch ki
         buttons = _build_start_buttons()
-        # Note: About aur Help ke liye humein helper.py me changes karne honge
-        await edit_msg_with_pic(callback_query.message, caption, buttons)
+        await edit_msg_with_pic(callback_query.message, caption, buttons, pic_url=pic) # Photo pass ki
         await callback_query.answer()
     except Exception as e:
         logger.error(e)
@@ -289,8 +292,9 @@ async def set_source_from_home_cb(client, callback_query):
 async def about_menu_cb(client, callback_query):
     try:
         caption = await Seishiro.get_ui_text("ui_about", _default_about_text())
+        pic = await _get_menu_photo("about")  # Photo fetch ki
         buttons = [[InlineKeyboardButton("« Back", callback_data="start_menu")]]
-        await edit_msg_with_pic(callback_query.message, caption, InlineKeyboardMarkup(buttons))
+        await edit_msg_with_pic(callback_query.message, caption, InlineKeyboardMarkup(buttons), pic_url=pic) # Photo pass ki
         await callback_query.answer()
     except Exception as e:
         logger.error(e)
@@ -300,8 +304,9 @@ async def about_menu_cb(client, callback_query):
 async def help_menu(client, callback_query):
     try:
         caption = await Seishiro.get_ui_text("ui_help", _default_help_text())
+        pic = await _get_menu_photo("help")  # Photo fetch ki
         buttons = [[InlineKeyboardButton("« Back", callback_data="start_menu")]]
-        await edit_msg_with_pic(callback_query.message, caption, InlineKeyboardMarkup(buttons))
+        await edit_msg_with_pic(callback_query.message, caption, InlineKeyboardMarkup(buttons), pic_url=pic) # Photo pass ki
         await callback_query.answer()
     except Exception as e:
         logger.error(e)
@@ -314,11 +319,7 @@ async def confirm_share_unlock_cb(client, callback_query):
         await callback_query.answer("Unlocked! Enjoy the bot.", show_alert=True)
 
         caption = await _build_start_caption()
-        
-        # ─── NAYA CODE YAHAN BHI HAI ───
         START_PIC = await _get_menu_photo("start")
-        # ───────────────────────────────
-        
         buttons = _build_start_buttons()
 
         try:
