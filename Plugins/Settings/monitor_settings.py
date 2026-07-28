@@ -67,8 +67,8 @@ async def handle_monitor_inputs(client, message):
             async def answer(self, text, show_alert=False):
                 pass
 
-        from Plugins.Settings.main_settings import settings_main_menu_2
-        await settings_main_menu_2(client, FakeCallback())
+        from Plugins.Settings.main_settings import admin_panel_2
+        await admin_panel_2(client, FakeCallback())
 
     # ----------------------------------------------------
     # 2. ADD FSUB CHANNEL
@@ -97,8 +97,8 @@ async def handle_monitor_inputs(client, message):
                 self.message = message.reply_to_message if message.reply_to_message else message
                 self.from_user = message.from_user
 
-        from Plugins.Settings.main_settings import settings_main_menu_2
-        await settings_main_menu_2(client, FakeCallback())
+        from Plugins.Settings.main_settings import admin_panel_2
+        await admin_panel_2(client, FakeCallback())
 
     # ----------------------------------------------------
     # 3. REMOVE FSUB CHANNEL
@@ -122,8 +122,8 @@ async def handle_monitor_inputs(client, message):
                 self.message = message.reply_to_message if message.reply_to_message else message
                 self.from_user = message.from_user
 
-        from Plugins.Settings.main_settings import settings_main_menu_2
-        await settings_main_menu_2(client, FakeCallback())
+        from Plugins.Settings.main_settings import admin_panel_2
+        await admin_panel_2(client, FakeCallback())
 
     # ----------------------------------------------------
     # 4. WATERMARK TEXT
@@ -212,8 +212,8 @@ async def cancel_input_cb(client, callback_query):
         await callback_query.answer()
 
     # Redirect back to the secondary settings panel menu cleanly
-    from Plugins.Settings.main_settings import settings_main_menu_2
-    await settings_main_menu_2(client, callback_query)
+    from Plugins.Settings.main_settings import admin_panel_2
+    await admin_panel_2(client, callback_query)
 
 @Client.on_callback_query(filters.regex("^toggle_monitor$"))
 async def toggle_monitor_cb(client, callback_query):
@@ -222,8 +222,8 @@ async def toggle_monitor_cb(client, callback_query):
     await Seishiro.set_monitoring_status(new_status)
     await callback_query.answer(f"Monitoring turned {'ON 🟢' if new_status else 'OFF 🔴'}", show_alert=True)
 
-    from Plugins.Settings.main_settings import settings_main_menu_2
-    await settings_main_menu_2(client, callback_query) 
+    from Plugins.Settings.main_settings import admin_panel_2
+    await admin_panel_2(client, callback_query)
 
 # ============================================================
 # MISSING HANDLERS — Interval, Fsub, Watermark, Deltimer, etc.
@@ -349,4 +349,4 @@ async def view_progress_cb(client, callback_query):
         text = get_styled_text(f"<b>📊 Current Progress</b>\n\n<code>{state}</code>")
 
     buttons = [[InlineKeyboardButton("⬅ back", callback_data="settings_menu_2")]]
-    await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))    
+    await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))
