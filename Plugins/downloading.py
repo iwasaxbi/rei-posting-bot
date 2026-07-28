@@ -223,7 +223,8 @@ class Downloader:
 
     def create_pdf_v2(self, chapter_dir: Path, manga_title: str, chapter_num: str, chapter_title: str, intro: Path = None, outro: Path = None, quality: int = None, watermark: dict = None, password: str = None) -> Optional[Path]:
         try:
-            import shutil
+            # PREMIUM FIX: Prevent DecompressionBombError for massive Manhwa pages
+            Image.MAX_IMAGE_PIXELS = None
             
             clean_title = re.sub(r'\[Ch-.*?\]', '', manga_title, flags=re.IGNORECASE)
             clean_title = re.sub(r'\s*-\s*Chapter\s*\d+', '', clean_title, flags=re.IGNORECASE)
@@ -247,100 +248,49 @@ class Downloader:
             if not final_images:
                 return None
 
-            q = quality if quality is not None else 70
-            target_width = 850
-            page_height = 3200
+            q = quality if quality is not None else 75
 
-            # ─── PREMIUM FIX: Disk-Based Stitching & Merging (0% RAM Crash) ───
-            sliced_dir = chapter_dir / "temp_pdf_slices"
-            sliced_dir.mkdir(parents=True, exist_ok=True)
-            temp_pdf_files = []
-            page_counter = 0
+            # ─── PREMIUM SPEED FIX: HYPER-FAST CROPPING GENERATOR ───
+            # NO RESIZING. NO CANVAS. NO DISK MERGING. 
+            # Direct RAM to PDF streaming.
+            def fast_page_generator():
+                for img_path in final_images:
+                    with Image.open(img_path) as img:
+                        if img.mode != 'RGB':
+                            img = img.convert('RGB')
+                        
+                        if watermark:
+                            img = self.apply_watermark(img, watermark)
 
-            canvas = Image.new('RGB', (target_width, page_height), 'white')
-            canvas_y = 0
+                        # Fast Slice: Manhwa pages can be massive. PDF limit is 14400.
+                        # Cropping is 100x faster than resizing.
+                        max_h = 3000
+                        if img.height > max_h:
+                            for i in range(0, img.height, max_h):
+                                box = (0, i, img.width, min(i + max_h, img.height))
+                                yield img.crop(box)
+                        else:
+                            yield img.copy()
 
-            def flush_canvas(y_filled):
-                nonlocal canvas, canvas_y, page_counter
-                if y_filled <= 0:
-                    canvas.close()
-                    canvas = Image.new('RGB', (target_width, page_height), 'white')
-                    canvas_y = 0
-                    return
-                
-                # Crop the filled portion
-                page = canvas.crop((0, 0, target_width, y_filled))
-                
-                # Save as a single-page PDF to disk immediately (Frees RAM instantly)
-                temp_pdf = sliced_dir / f"slice_{page_counter:04d}.pdf"
-                page.save(temp_pdf, "PDF", resolution=150.0, quality=q, optimize=True)
-                temp_pdf_files.append(temp_pdf)
-                
-                page_counter += 1
-                page.close()
-                canvas.close()
-                
-                # Reset canvas
-                canvas = Image.new('RGB', (target_width, page_height), 'white')
-                canvas_y = 0
-
-            for img_path in final_images:
-                with Image.open(img_path) as img:
-                    if img.mode != 'RGB':
-                        img = img.convert('RGB')
-                    
-                    if img.width != target_width:
-                        ratio = target_width / img.width
-                        new_height = int(img.height * ratio)
-                        img = img.resize((target_width, new_height), Image.Resampling.LANCZOS)
-                    
-                    if watermark:
-                        img = self.apply_watermark(img, watermark)
-
-                    img_remaining_y = 0
-                    img_h = img.height
-
-                    while img_remaining_y < img_h:
-                        space_left = page_height - canvas_y
-                        chunk_h = min(space_left, img_h - img_remaining_y)
-
-                        if chunk_h > 0:
-                            crop = img.crop((0, img_remaining_y, target_width, img_remaining_y + chunk_h))
-                            canvas.paste(crop, (0, canvas_y))
-                            crop.close()
-                            canvas_y += chunk_h
-                            img_remaining_y += chunk_h
-
-                        if canvas_y >= page_height:
-                            flush_canvas(canvas_y)
-                
-                # Force Python to clear RAM after every raw image
-                gc.collect()
-
-            if canvas_y > 0:
-                flush_canvas(canvas_y)
-            else:
-                canvas.close()
-
-            if not temp_pdf_files:
+            page_gen = fast_page_generator()
+            
+            try:
+                first_page = next(page_gen)
+                first_page.save(
+                    pdf_path, "PDF",
+                    resolution=150.0,
+                    save_all=True,
+                    append_images=page_gen,
+                    quality=q,
+                    optimize=True
+                )
+            except StopIteration:
                 return None
-
-            # ─── FINAL STEP: Merge all temp PDFs directly from Hard Disk ───
-            merger = pypdf.PdfWriter()
-            for tmp_pdf in temp_pdf_files:
-                merger.append(tmp_pdf)
+            
+            gc.collect()
 
             if password:
-                merger.encrypt(password)
-
-            with open(pdf_path, "wb") as f:
-                merger.write(f)
-
-            merger.close()
-
-            # Cleanup temp files and dump memory
-            shutil.rmtree(sliced_dir, ignore_errors=True)
-            gc.collect()
+                self.apply_password(pdf_path, password)
 
             return pdf_path
         except Exception as e:
