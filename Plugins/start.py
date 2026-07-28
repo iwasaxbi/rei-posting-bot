@@ -21,7 +21,7 @@ def _default_start_caption():
     return (
         f"╭─〔 <b>Manga Downloader ✦</b> 〕─╮\n"
         f"╰───────────────╯\n\n"
-        f"<blockquote>◈ <i>Search <b>35</b> platforms instantly</i>       ❞\n"
+        f"<blockquote>◈ <i>Search <b>35</b> platforms instantly</i>      ❞\n"
         f"◈ <i>Download chapters as <b>PDF</b> or <b>CBZ</b></i></blockquote>"
     )
 
@@ -29,9 +29,9 @@ def _default_about_text():
     return (
         "╭─〔 <b>ABOUT MENU</b> 〕─╮\n"
         "╰───────────────╯\n\n"
-        "<blockquote>◈ <i>A premium Manga Bot built for Telegram</i>       ❞</blockquote>\n\n"
+        "<blockquote>◈ <i>A premium Manga Bot built for Telegram</i>      ❞</blockquote>\n\n"
         "◈ <b>Info</b>\n"
-        "<blockquote>➤ <b>Dev:</b> V_Sbotmaker       ❞\n"
+        "<blockquote>➤ <b>Dev:</b> V_Sbotmaker      ❞\n"
         "➤ <b>Ver:</b> 2.0.0\n"
         "➤ <b>Stack:</b> Python • Pyrogram • MongoDB\n"
         "➤ <b>Libs:</b> Aiohttp • Pillow</blockquote>"
@@ -83,10 +83,11 @@ async def _build_lock_caption():
     return await Seishiro.get_ui_text("ui_lock", _default_lock_caption())
 
 def _build_start_buttons():
+    # ─── PREMIUM SYMMETRICAL GRID LAYOUT ───
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("◈ Search", switch_inline_query_current_chat=""),
-            InlineKeyboardButton("◈ Sources", callback_data="set_source_from_home")
+            InlineKeyboardButton("◈ Search Manga", switch_inline_query_current_chat=""),
+            InlineKeyboardButton("◆ Settings", callback_data="settings_menu")
         ],
         [
             InlineKeyboardButton("◉ About", callback_data="about_menu"),
@@ -95,9 +96,6 @@ def _build_start_buttons():
         [
             InlineKeyboardButton("◈ Update", url="https://t.me/insaneavii"),
             InlineKeyboardButton("➤ Support", url="https://t.me/insaneaviii")
-        ],
-        [
-            InlineKeyboardButton("◆ Settings", callback_data="settings_menu")
         ],
         [
             InlineKeyboardButton("⬡ Developer", url="https://t.me/PROAXBI")
@@ -284,20 +282,6 @@ async def start_menu_cb(client, callback_query):
         buttons = _build_start_buttons()
         await edit_msg_with_pic(callback_query.message, caption, buttons, pic_url=pic) # Photo pass ki
         await callback_query.answer()
-    except Exception as e:
-        logger.error(e)
-
-
-@Client.on_callback_query(filters.regex("^set_source_from_home$"))
-async def set_source_from_home_cb(client, callback_query):
-    try:
-        user_id = callback_query.from_user.id
-        if user_id not in user_data:
-            user_data[user_id] = {}
-        user_data[user_id]["source_back_target"] = "start_menu"
-
-        from Plugins.Settings.main_settings import set_source_menu
-        await set_source_menu(client, callback_query)
     except Exception as e:
         logger.error(e)
 
