@@ -423,6 +423,15 @@ async def chapter_input_handler(client, message):
             output_file = None
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
+
+                thumb_path = None
+                cover_url = info.get('cover_url')
+                if cover_url:
+                    thumb_path = tmp_path / "cover_thumb.jpg"
+                    thumb_ok = await downloader.download_cover(cover_url, thumb_path)
+                    if not thumb_ok:
+                        thumb_path = None
+
                 success = await downloader.download_images(image_urls, tmp_path)
                 if not success:
                     done += 1
@@ -443,6 +452,7 @@ async def chapter_input_handler(client, message):
                     await client.send_document(
                         chat_id=user_id,
                         document=str(output_file),
+                        thumb=str(thumb_path) if thumb_path and thumb_path.exists() else None,
                         caption=f"<b>{info.get('title')}</b>\nChapter {chapter.get('chapter')} [{fmt.upper()}]"
                     )
 
