@@ -123,20 +123,35 @@ async def start_msg(client, message):
         missing = await check_fsub(client, message.from_user.id)
         if missing:
             buttons = []
-            for ch in missing:
-                buttons.append([InlineKeyboardButton(f"Join {ch['title']}", url=ch['url'])])
+            temp_row = []
+            
+            # Premium Button Logic: Hide messy titles & create a compact 2x2 grid
+            for i, ch in enumerate(missing, start=1):
+                temp_row.append(InlineKeyboardButton(f"✦ Channel {i}", url=ch['url']))
+                if len(temp_row) == 2:
+                    buttons.append(temp_row)
+                    temp_row = []
+            if temp_row:
+                buttons.append(temp_row)
 
+            # Upgraded CTA (Call to Action) Button
             if len(message.command) > 1:
                 deep_link = message.command[1]
-                buttons.append([InlineKeyboardButton("done", url=f"https://t.me/{client.me.username}?start={deep_link}")])
+                buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", url=f"https://t.me/{client.me.username}?start={deep_link}")])
             else:
-                buttons.append([InlineKeyboardButton("done", url=f"https://t.me/{client.me.username}?start=True")])
+                buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", url=f"https://t.me/{client.me.username}?start=True")])
 
-            # ─── NAYA FSUB PHOTO LOGIC YAHAN HAI ───
+            # Fetch custom FSub photo
             fsub_pic = await _get_menu_photo("fsub")
+            
+            # Premium Framed Caption
             fsub_caption = (
-                "<b>◆ you must join our channels to use this bot</b>\n\n"
-                "<blockquote>Please join the channels below and try again.</blockquote>"
+                f"╭─〔 <b>Access Restricted 🔒</b> 〕─╮\n"
+                f"╰───────────────╯\n\n"
+                f"<blockquote>◈ <i>To prevent spam and keep the bot fast, please join our official updates channels.</i></blockquote>\n\n"
+                f"<b>How to Unlock:</b>\n"
+                f"<blockquote>➤ Join the channels linked below.\n"
+                f"➤ Tap <b>Continue</b> to verify.</blockquote>"
             )
             
             await message.reply_photo(
@@ -146,7 +161,6 @@ async def start_msg(client, message):
                 parse_mode=enums.ParseMode.HTML
             )
             return
-            # ───────────────────────────────────────
 
         from Plugins.helper import check_share_gate
         is_unlocked = await check_share_gate(message.from_user.id)
