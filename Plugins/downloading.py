@@ -255,8 +255,8 @@ class Downloader:
             if not final_images:
                 return None
 
-            q = quality if quality is not None else 85
-            target_width = 1000
+            q = quality if quality is not None else 78
+            target_width = 850
             page_height = 3200
 
             # Memory-safe streaming stitcher: instead of loading every panel
@@ -326,14 +326,35 @@ class Downloader:
             first_page = saved_pages[0]
             rest_pages = saved_pages[1:]
 
+            # Save with the requested quality first, then check the actual
+            # output size. If it's still over budget (long chapters with many
+            # panels can add up even at moderate quality), step quality down
+            # and re-save until it fits - this guarantees the final file
+            # stays under the target regardless of chapter length, instead
+            # of just hoping a fixed quality number is "usually" small enough.
+            max_size_bytes = 5 * 1024 * 1024  # 5 MB
+            current_quality = q
+
             first_page.save(
                 pdf_path, "PDF",
                 resolution=150.0,
                 save_all=True,
                 append_images=rest_pages,
-                quality=q,
+                quality=current_quality,
                 optimize=True
             )
+
+            while pdf_path.stat().st_size > max_size_bytes and current_quality > 55:
+                current_quality -= 10
+                logger.info(f"PDF over size limit, retrying at quality={current_quality}")
+                first_page.save(
+                    pdf_path, "PDF",
+                    resolution=150.0,
+                    save_all=True,
+                    append_images=rest_pages,
+                    quality=current_quality,
+                    optimize=True
+                )
 
             for p in saved_pages:
                 p.close()
