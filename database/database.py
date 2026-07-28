@@ -11,7 +11,6 @@ from config import Config
 
 logging.basicConfig(level=logging.INFO)
 
-
 class Master:
     def __init__(self, DB_URL, DB_NAME):
         self.dbclient = motor.motor_asyncio.AsyncIOMotorClient(DB_URL)
@@ -67,7 +66,6 @@ class Master:
             user = await self.user_data.find_one({"_id": int(id)})
             return bool(user)
         except Exception as e:
-            logging.error(f"Error checking user {id}: {e}")
             return False
 
     async def get_all_users(self):
@@ -89,7 +87,6 @@ class Master:
                 return ban_status.get("is_banned", False)
             return False
         except Exception as e:
-            logging.error(f"Error checking if user {user_id} is banned: {e}")
             return False
 
     async def is_user_unlocked(self, user_id):
@@ -99,7 +96,6 @@ class Master:
                 return user.get("is_unlocked", False)
             return False
         except Exception as e:
-            logging.error(f"Error checking unlock status for {user_id}: {e}")
             return False
 
     async def unlock_user(self, user_id):
@@ -108,14 +104,11 @@ class Master:
                 {"_id": int(user_id)},
                 {"$set": {"is_unlocked": True}}
             )
-            logging.info(f"User {user_id} unlocked")
             return True
         except Exception as e:
-            logging.error(f"Error unlocking user {user_id}: {e}")
             return False
 
     async def ban_user(self, user_id: int, reason: str = None, duration: int = 0) -> bool:
-        """Ban a user"""
         try:
             ban_status = {
                 "is_banned": True,
@@ -130,11 +123,9 @@ class Master:
             )
             return True
         except Exception as e:
-            logging.error(f"Error banning user {user_id}: {e}")
             return False
 
     async def unban_user(self, user_id: int) -> bool:
-        """Unban a user"""
         try:
             await self.ban_data.update_one(
                 {"_id": int(user_id)},
@@ -142,7 +133,6 @@ class Master:
             )
             return True
         except Exception as e:
-            logging.error(f"Error unbanning user {user_id}: {e}")
             return False
 
     async def is_admin(self, user_id: int) -> bool:
@@ -159,7 +149,6 @@ class Master:
                 self.ADMINS.append(int(user_id))
             return True
         except Exception as e:
-            logging.error(f"Error adding admin {user_id}: {e}")
             return False
 
     async def remove_admin(self, user_id: int) -> bool:
@@ -174,13 +163,11 @@ class Master:
         return self.ADMINS
 
     async def get_admins(self) -> list:
-        """Get the cached list of admins"""
         if not self.ADMINS:
             await self.list_admins()
         return self.ADMINS
 
     async def refresh_admins(self):
-        """Load admins from DB to memory"""
         await self.list_admins()
 
     async def add_fsub_channel(self, channel_id: int) -> bool:
@@ -192,7 +179,6 @@ class Master:
             )
             return True
         except Exception as e:
-            logging.error(f"Error adding FSub channel {channel_id}: {e}")
             return False
 
     async def remove_fsub_channel(self, channel_id: int) -> bool:
@@ -205,7 +191,6 @@ class Master:
         return [ch["channel_id"] for ch in channels if "channel_id" in ch]
 
     async def show_channels(self) -> List[int]:
-        """Alias for get_fsub_channels for backward compatibility"""
         return await self.get_fsub_channels()
 
     async def get_channel_mode(self, channel_id: int) -> str:
@@ -213,7 +198,6 @@ class Master:
         return data.get("mode", "off") if data else "off"
 
     async def get_channel_mode_all(self, channel_id: int) -> str:
-        """Alias for get_channel_mode for backward compatibility"""
         return await self.get_channel_mode(channel_id)
 
     async def set_channel_mode(self, channel_id: int, mode: str):
@@ -257,13 +241,11 @@ class Master:
         return 600
 
     async def set_check_interval(self, interval: int) -> bool:
-        """Set the monitoring check interval in seconds"""
         try:
             if interval < 60:
                 interval = 60
             elif interval > 3600:
                 interval = 3600
-
             await self.interval_time.update_one(
                 {"_id": "bot_config"},
                 {"$set": {"check_interval": interval}},
@@ -271,90 +253,123 @@ class Master:
             )
             return True
         except Exception as e:
-            logging.error(f"Error setting check interval: {e}")
             return False
 
     async def get_check_interval(self) -> int:
-        """Get the current monitoring check interval"""
         try:
             config_doc = await self.interval_time.find_one({"_id": "bot_config"})
             if config_doc and "check_interval" in config_doc:
                 return config_doc["check_interval"]
             return 300
         except Exception as e:
-            logging.error(f"Error getting check interval: {e}")
             return 300
 
-    async def get_default_channel(self) -> Optional[int]:
-        """Get the default upload channel ID"""
+    # ==========================================
+    # ◈ UPGRADED SAAS METHODS (User-Specific with Global Fallback)
+    # ==========================================
+
+    async def get_default_channel(self, user_id: int = None) -> Optional[int]:
         try:
+            if user_id:
+                doc = await self.channel_data.find_one({"_id": int(user_id)})
+                if doc and doc.get("channel_id"):
+                    return doc.get("channel_id")
+            # Global fallback
             doc = await self.channel_data.find_one({"_id": "default_channel"})
             return doc.get("channel_id") if doc else None
         except Exception as e:
-            logging.error(f"Error getting default channel: {e}")
             return None
 
-    async def set_default_channel(self, channel_id: int) -> bool:
-        """Set the default upload channel"""
+    async def set_default_channel(self, channel_id: int, user_id: int = None) -> bool:
         try:
+            target_id = int(user_id) if user_id else "default_channel"
             if channel_id is None:
-                return await self.remove_default_channel()
-
+                return await self.remove_default_channel(user_id)
             await self.channel_data.update_one(
-                {"_id": "default_channel"},
+                {"_id": target_id},
                 {"$set": {"channel_id": int(channel_id), "updated_at": datetime.utcnow()}},
                 upsert=True
             )
             return True
         except Exception as e:
-            logging.error(f"Error setting default channel {channel_id}: {e}")
             return False
 
-    async def remove_default_channel(self) -> bool:
-        """Remove the default upload channel"""
+    async def remove_default_channel(self, user_id: int = None) -> bool:
         try:
-            result = await self.channel_data.delete_one({"_id": "default_channel"})
+            target_id = int(user_id) if user_id else "default_channel"
+            result = await self.channel_data.delete_one({"_id": target_id})
             return result.deleted_count > 0
         except Exception as e:
-            logging.error(f"Error removing default channel: {e}")
             return False
 
-    async def get_format(self) -> str:
-        """Get the current filename format template"""
+    async def get_dump_channel(self, user_id: int = None) -> Optional[int]:
         try:
+            if user_id:
+                doc = await self.channel_data.find_one({"_id": f"dump_{user_id}"})
+                if doc and doc.get("channel_id"):
+                    return doc.get("channel_id")
+            doc = await self.database['bot_config'].find_one({"_id": "dump_channel"})
+            return doc.get("value") if doc else None
+        except Exception as e:
+            return None
+
+    async def set_dump_channel(self, channel_id: int, user_id: int = None) -> bool:
+        try:
+            if user_id:
+                await self.channel_data.update_one(
+                    {"_id": f"dump_{user_id}"},
+                    {"$set": {"channel_id": int(channel_id), "updated_at": datetime.utcnow()}},
+                    upsert=True
+                )
+            else:
+                await self.database['bot_config'].update_one(
+                    {"_id": "dump_channel"},
+                    {"$set": {"value": channel_id, "updated_at": datetime.utcnow()}},
+                    upsert=True
+                )
+            return True
+        except Exception as e:
+            return False
+
+    async def get_format(self, user_id: int = None) -> str:
+        try:
+            if user_id:
+                doc = await self.rename_format.find_one({"_id": int(user_id)})
+                if doc and doc.get("format"):
+                    return doc.get("format")
             doc = await self.rename_format.find_one({"_id": "filename_format"})
             return doc.get("format", "{manga_name} [Ch-{chapter}]") if doc else "{manga_name} [Ch-{chapter}]"
         except Exception as e:
-            logging.error(f"Error getting format: {e}")
             return "{manga_name} [Ch-{chapter}]"
 
-    async def set_format(self, format_str: str) -> bool:
-        """Set the filename format template"""
+    async def set_format(self, format_str: str, user_id: int = None) -> bool:
         try:
+            target_id = int(user_id) if user_id else "filename_format"
             await self.rename_format.update_one(
-                {"_id": "filename_format"},
+                {"_id": target_id},
                 {"$set": {"format": format_str, "updated_at": datetime.utcnow()}},
                 upsert=True
             )
             return True
         except Exception as e:
-            logging.error(f"Error setting format: {e}")
             return False
 
-    async def get_thumbnail(self) -> Optional[str]:
-        """Get the file_id of the custom thumbnail"""
+    async def get_thumbnail(self, user_id: int = None) -> Optional[str]:
         try:
+            if user_id:
+                doc = await self.thumb_data.find_one({"_id": int(user_id)})
+                if doc and doc.get("file_id"):
+                    return doc.get("file_id")
             doc = await self.thumb_data.find_one({"_id": "thumbnail"})
             return doc.get("file_id") if doc else None
         except Exception as e:
-            logging.error(f"Error getting thumbnail: {e}")
             return None
 
-    async def set_thumbnail(self, file_id: str, file_unique_id: str) -> bool:
-        """Save custom thumbnail file_id and unique_id"""
+    async def set_thumbnail(self, file_id: str, file_unique_id: str, user_id: int = None) -> bool:
         try:
+            target_id = int(user_id) if user_id else "thumbnail"
             await self.thumb_data.update_one(
-                {"_id": "thumbnail"},
+                {"_id": target_id},
                 {"$set": {
                     "file_id": file_id,
                     "file_unique_id": file_unique_id,
@@ -364,29 +379,107 @@ class Master:
             )
             return True
         except Exception as e:
-            logging.error(f"Error setting thumbnail: {e}")
             return False
 
-    async def delete_thumbnail(self) -> bool:
-        """Delete the custom thumbnail"""
+    async def delete_thumbnail(self, user_id: int = None) -> bool:
         try:
-            result = await self.thumb_data.delete_one({"_id": "thumbnail"})
+            target_id = int(user_id) if user_id else "thumbnail"
+            result = await self.thumb_data.delete_one({"_id": target_id})
             return result.deleted_count > 0
         except Exception as e:
-            logging.error(f"Error deleting thumbnail: {e}")
             return False
 
+    async def get_caption(self, user_id: int = None) -> Optional[str]:
+        try:
+            if user_id:
+                doc = await self.caption_format.find_one({"_id": int(user_id)})
+                if doc and doc.get("caption"):
+                    return doc.get("caption")
+            doc = await self.caption_format.find_one({"_id": "caption_format"})
+            return doc.get("caption") if doc else None
+        except Exception as e:
+            return None
+
+    async def set_caption(self, caption_str: str, user_id: int = None) -> bool:
+        try:
+            target_id = int(user_id) if user_id else "caption_format"
+            await self.caption_format.update_one(
+                {"_id": target_id},
+                {"$set": {"caption": caption_str, "updated_at": datetime.utcnow()}},
+                upsert=True
+            )
+            return True
+        except Exception as e:
+            return False
+
+    async def delete_caption(self, user_id: int = None) -> bool:
+        try:
+            target_id = int(user_id) if user_id else "caption_format"
+            result = await self.caption_format.delete_one({"_id": target_id})
+            return result.deleted_count > 0
+        except Exception as e:
+            return False
+
+    async def get_watermark(self, user_id: int = None) -> Optional[dict]:
+        try:
+            if user_id:
+                doc = await self.database['watermark_config'].find_one({"_id": int(user_id)})
+                if doc:
+                    return doc
+            doc = await self.database['watermark_config'].find_one({"_id": "watermark"})
+            if doc:
+                return {
+                    "text": doc.get("text"),
+                    "position": doc.get("position", "bottom-right"),
+                    "color": doc.get("color", "#FFFFFF"),
+                    "opacity": doc.get("opacity", 128),
+                    "font_size": doc.get("font_size", 20)
+                }
+            return None
+        except Exception as e:
+            return None
+
+    async def set_watermark(self, text: str, position: str = "bottom-right",
+                             color: str = "#FFFFFF", opacity: int = 128,
+                             font_size: int = 20, user_id: int = None) -> bool:
+        try:
+            target_id = int(user_id) if user_id else "watermark"
+            await self.database['watermark_config'].update_one(
+                {"_id": target_id},
+                {"$set": {
+                    "text": text,
+                    "position": position,
+                    "color": color,
+                    "opacity": opacity,
+                    "font_size": font_size,
+                    "updated_at": datetime.utcnow()
+                }},
+                upsert=True
+            )
+            return True
+        except Exception as e:
+            return False
+
+    async def delete_watermark(self, user_id: int = None) -> bool:
+        try:
+            target_id = int(user_id) if user_id else "watermark"
+            result = await self.database['watermark_config'].delete_one({"_id": target_id})
+            return result.deleted_count > 0
+        except Exception as e:
+            return False
+
+    # ==========================================
+    # ◈ REMAINING GLOBAL METHODS
+    # ==========================================
+
     async def get_upload_state(self) -> Optional[dict]:
-        """Get current upload progress state"""
         try:
             doc = await self.upload_data.find_one({"_id": "upload_state"})
             return doc.get("state") if doc else None
         except Exception as e:
-            logging.error(f"Error getting upload state: {e}")
             return None
 
     async def set_upload_state(self, manga_id: str, manga_title: str, current_index: int, processed: int, total: int) -> bool:
-        """Save or update upload progress state"""
         try:
             state = {
                 "manga_id": manga_id,
@@ -403,20 +496,16 @@ class Master:
             )
             return True
         except Exception as e:
-            logging.error(f"Error setting upload state: {e}")
             return False
 
     async def clear_upload_state(self) -> bool:
-        """Clear the upload state after completion or cancellation"""
         try:
             result = await self.upload_data.delete_one({"_id": "upload_state"})
             return result.deleted_count > 0
         except Exception as e:
-            logging.error(f"Error clearing upload state: {e}")
             return False
 
     async def manga_store_data(self, chapter_id: str, manga_id: str, manga_title: str, chapter_number: str, file_id: str = None) -> bool:
-        """Store uploaded chapter data in database to prevent duplicates"""
         try:
             chapter_data = {
                 "_id": chapter_id,
@@ -431,72 +520,56 @@ class Master:
                 {"$set": chapter_data},
                 upsert=True
             )
-            logging.info(f"Stored chapter data: {manga_title} Ch {chapter_number}")
             return True
         except Exception as e:
-            logging.error(f"Error storing chapter data {chapter_id}: {e}")
             return False
 
     async def is_chapter_uploaded(self, chapter_id: str) -> bool:
-        """Check if a chapter has already been uploaded"""
         try:
             chapter = await self.manga_chapters.find_one({"_id": chapter_id})
             return bool(chapter)
         except Exception as e:
-            logging.error(f"Error checking chapter {chapter_id}: {e}")
             return False
 
     async def get_chapter_file(self, chapter_id: str) -> Optional[str]:
-        """Get file_id for a chapter"""
         try:
             chapter = await self.manga_chapters.find_one({"_id": chapter_id})
             return chapter.get("file_id") if chapter else None
         except Exception as e:
-            logging.error(f"Error getting chapter file {chapter_id}: {e}")
             return None
 
     async def get_uploaded_chapters(self, manga_id: Optional[str] = None, limit: int = 100) -> List[dict]:
-        """Get list of uploaded chapters, optionally filtered by manga_id"""
         try:
             query = {"manga_id": manga_id} if manga_id else {}
             cursor = self.manga_chapters.find(query).sort("uploaded_at", -1).limit(limit)
             return await cursor.to_list(length=limit)
         except Exception as e:
-            logging.error(f"Error getting uploaded chapters: {e}")
             return []
 
     async def delete_chapter_record(self, chapter_id: str) -> bool:
-        """Delete a chapter record from database"""
         try:
             result = await self.manga_chapters.delete_one({"_id": chapter_id})
             return result.deleted_count > 0
         except Exception as e:
-            logging.error(f"Error deleting chapter record {chapter_id}: {e}")
             return False
 
     async def cleanup_old_chapters(self, days: int = 30) -> int:
-        """Delete chapter records older than specified days"""
         try:
             cutoff_date = datetime.utcnow() - timedelta(days=days)
             result = await self.manga_chapters.delete_many({
                 "uploaded_at": {"$lt": cutoff_date}
             })
-            logging.info(f"Cleaned up {result.deleted_count} old chapter records")
             return result.deleted_count
         except Exception as e:
-            logging.error(f"Error cleaning up old chapters: {e}")
             return 0
 
     async def get_chapter_count(self) -> int:
-        """Get total count of stored chapters"""
         try:
             return await self.manga_chapters.count_documents({})
         except Exception as e:
-            logging.error(f"Error getting chapter count: {e}")
             return 0
 
     async def cache_manga_search(self, manga_id: str, data: dict, ttl: int = 3600):
-        """Cache manga search results"""
         try:
             await self.manga_cache.update_one(
                 {"_id": manga_id},
@@ -511,18 +584,15 @@ class Master:
             )
             return True
         except Exception as e:
-            logging.error(f"Error caching manga search: {e}")
             return False
 
     async def get_cached_manga(self, manga_id: str):
-        """Get cached manga data if not expired"""
         try:
             result = await self.manga_cache.find_one({"_id": manga_id})
             if result and result.get("expires_at") > datetime.utcnow():
                 return result.get("data")
             return None
         except Exception as e:
-            logging.error(f"Error getting cached manga: {e}")
             return None
 
     async def set_temp_cache(self, key: str, value, ttl: int = 86400) -> bool:
@@ -530,8 +600,8 @@ class Master:
             if not getattr(self, '_temp_cache_indexed', False):
                 try:
                     await self.temp_cache.create_index("expires_at", expireAfterSeconds=0)
-                except Exception as e:
-                    logging.warning(f"Could not create TTL index on temp_cache: {e}")
+                except Exception:
+                    pass
                 self._temp_cache_indexed = True
 
             await self.temp_cache.update_one(
@@ -545,7 +615,6 @@ class Master:
             )
             return True
         except Exception as e:
-            logging.error(f"Error setting temp cache {key}: {e}")
             return False
 
     async def get_temp_cache(self, key: str):
@@ -555,102 +624,16 @@ class Master:
                 return doc.get("value")
             return None
         except Exception as e:
-            logging.error(f"Error getting temp cache {key}: {e}")
             return None
-
-    async def get_caption(self) -> Optional[str]:
-        """Get the current caption format template"""
-        try:
-            doc = await self.caption_format.find_one({"_id": "caption_format"})
-            return doc.get("caption") if doc else None
-        except Exception as e:
-            logging.error(f"Error getting caption: {e}")
-            return None
-
-    async def set_caption(self, caption_str: str) -> bool:
-        """Set the caption format template"""
-        try:
-            await self.caption_format.update_one(
-                {"_id": "caption_format"},
-                {"$set": {"caption": caption_str, "updated_at": datetime.utcnow()}},
-                upsert=True
-            )
-            return True
-        except Exception as e:
-            logging.error(f"Error setting caption: {e}")
-            return False
-
-    async def delete_caption(self) -> bool:
-        """Delete the custom caption format"""
-        try:
-            result = await self.caption_format.delete_one({"_id": "caption_format"})
-            return result.deleted_count > 0
-        except Exception as e:
-            logging.error(f"Error deleting caption: {e}")
-            return False
-
-    async def get_watermark(self) -> Optional[dict]:
-        """Get the watermark configuration"""
-        try:
-            doc = await self.database['watermark_config'].find_one({"_id": "watermark"})
-            if doc:
-                return {
-                    "text": doc.get("text"),
-                    "position": doc.get("position", "bottom-right"),
-                    "color": doc.get("color", "#FFFFFF"),
-                    "opacity": doc.get("opacity", 128),
-                    "font_size": doc.get("font_size", 20)
-                }
-            return None
-        except Exception as e:
-            logging.error(f"Error getting watermark: {e}")
-            return None
-
-    async def set_watermark(self, text: str, position: str = "bottom-right",
-                             color: str = "#FFFFFF", opacity: int = 128,
-                             font_size: int = 20) -> bool:
-        """Set watermark configuration"""
-        try:
-            await self.database['watermark_config'].update_one(
-                {"_id": "watermark"},
-                {"$set": {
-                    "text": text,
-                    "position": position,
-                    "color": color,
-                    "opacity": opacity,
-                    "font_size": font_size,
-                    "updated_at": datetime.utcnow()
-                }},
-                upsert=True
-            )
-            logging.info(f"Watermark set: {text} at {position}")
-            return True
-        except Exception as e:
-            logging.error(f"Error setting watermark: {e}")
-            return False
-
-    async def delete_watermark(self) -> bool:
-        """Delete the watermark configuration"""
-        try:
-            result = await self.database['watermark_config'].delete_one({"_id": "watermark"})
-            if result.deleted_count > 0:
-                logging.info("Watermark configuration deleted")
-            return result.deleted_count > 0
-        except Exception as e:
-            logging.error(f"Error deleting watermark: {e}")
-            return False
 
     async def get_monitoring_status(self) -> bool:
-        """Get monitoring status (True = Running, False = Paused)"""
         try:
             doc = await self.database['bot_settings'].find_one({"_id": "monitoring_status"})
             return doc.get("enabled", True) if doc else True
         except Exception as e:
-            logging.error(f"Error getting monitoring status: {e}")
             return True
 
     async def set_monitoring_status(self, enabled: bool) -> bool:
-        """Set monitoring status"""
         try:
             await self.database['bot_settings'].update_one(
                 {"_id": "monitoring_status"},
@@ -659,20 +642,16 @@ class Master:
             )
             return True
         except Exception as e:
-            logging.error(f"Error setting monitoring status: {e}")
             return False
 
     async def get_config(self, key: str, default=None):
-        """Generic get Config"""
         try:
             doc = await self.database['bot_config'].find_one({"_id": key})
             return doc.get("value", default) if doc else default
         except Exception as e:
-            logging.error(f"Error getting Config {key}: {e}")
             return default
 
     async def set_config(self, key: str, value):
-        """Generic set Config"""
         try:
             await self.database['bot_config'].update_one(
                 {"_id": key},
@@ -681,20 +660,16 @@ class Master:
             )
             return True
         except Exception as e:
-            logging.error(f"Error setting Config {key}: {e}")
             return False
 
     async def get_auto_update_channels(self) -> List[dict]:
-        """Get list of auto update channels"""
         try:
             cursor = self.database['auto_update_channels'].find({})
             return await cursor.to_list(None)
         except Exception as e:
-            logging.error(f"Error getting auc: {e}")
             return []
 
     async def add_auto_update_channel(self, channel_id: int, title: str) -> bool:
-        """Add channel to auto update list"""
         try:
             await self.database['auto_update_channels'].update_one(
                 {"_id": channel_id},
@@ -703,38 +678,30 @@ class Master:
             )
             return True
         except Exception as e:
-            logging.error(f"Error adding auc {channel_id}: {e}")
             return False
 
     async def remove_auto_update_channel(self, channel_id: int) -> bool:
-        """Remove channel from auto update list"""
         try:
             res = await self.database['auto_update_channels'].delete_one({"_id": channel_id})
             return res.deleted_count > 0
         except Exception as e:
-            logging.error(f"Error removing auc {channel_id}: {e}")
             return False
 
     async def clear_auto_update_channels(self) -> bool:
-        """Clear all auto update channels"""
         try:
             await self.database['auto_update_channels'].delete_many({})
             return True
         except Exception as e:
-            logging.error(f"Error clearing auc: {e}")
             return False
 
     async def get_ui_text(self, key: str, default: str) -> str:
-        """Fetch custom UI text, fallback to default if not set."""
         try:
             doc = await self.database['ui_texts'].find_one({"_id": key})
             return doc.get("text", default) if doc else default
         except Exception as e:
-            logging.error(f"Error getting UI text {key}: {e}")
             return default
 
     async def set_ui_text(self, key: str, text: str) -> bool:
-        """Save custom UI text."""
         try:
             await self.database['ui_texts'].update_one(
                 {"_id": key},
@@ -743,20 +710,16 @@ class Master:
             )
             return True
         except Exception as e:
-            logging.error(f"Error setting UI text {key}: {e}")
             return False
 
     async def get_ui_photo(self, key: str) -> Optional[str]:
-        """Fetch custom UI photo file_id."""
         try:
             doc = await self.database['ui_photos'].find_one({"_id": key})
             return doc.get("file_id") if doc else None
         except Exception as e:
-            logging.error(f"Error getting UI photo {key}: {e}")
             return None
 
     async def set_ui_photo(self, key: str, file_id: str) -> bool:
-        """Save custom UI photo file_id."""
         try:
             await self.database['ui_photos'].update_one(
                 {"_id": key},
@@ -765,8 +728,6 @@ class Master:
             )
             return True
         except Exception as e:
-            logging.error(f"Error setting UI photo {key}: {e}")
             return False
-
 
 Seishiro = Master(Config.DB_URL, Config.DB_NAME)

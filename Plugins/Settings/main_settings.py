@@ -20,45 +20,38 @@ async def _get_menu_photo(key: str):
         return random.choice(Config.PICS)
     return "https://ibb.co/Y7JxBDPp"
 
-@Client.on_callback_query(filters.regex("^settings_menu$|^settings_menu_1$"))
+# ==========================================
+# ◈ PUBLIC SETTINGS MENU
+# ==========================================
+@Client.on_callback_query(filters.regex("^settings_menu$"))
 async def settings_main_menu(client, callback_query):
     try:
         user_id = callback_query.from_user.id
-        if user_id != Config.USER_ID and not await Seishiro.is_admin(user_id):
-            await callback_query.answer("❌ You are not authorized to use settings.", show_alert=True)
-            return
+        is_admin = (user_id == Config.USER_ID) or (await Seishiro.is_admin(user_id))
 
         buttons = [
             [
-                InlineKeyboardButton("✦ Banner Image", callback_data="set_banner_btn"),
-                InlineKeyboardButton("✦ Post Caption", callback_data="set_caption_btn")
+                InlineKeyboardButton("✦ Post Caption", callback_data="prompt_set_caption"),
+                InlineKeyboardButton("✦ Watermark", callback_data="prompt_set_watermark")
             ],
             [
-                InlineKeyboardButton("✦ Stickers", callback_data="set_channel_stickers_btn"),
-                InlineKeyboardButton("❑ Zip Files", callback_data="set_compress_btn")
-            ],
-            [
-                InlineKeyboardButton("⚙ Rename Format", callback_data="set_format_btn"),
-                InlineKeyboardButton("⚙ File Extension", callback_data="set_file_type_btn")
-            ],
-            [
-                InlineKeyboardButton("✦ Cover Photo", callback_data="set_thumb_btn"), 
-                InlineKeyboardButton("⚙ Text Links", callback_data="set_hyperlink_btn")
-            ],
-            [
-                InlineKeyboardButton("◈ Edit Text", callback_data="edit_text_menu"),
-                InlineKeyboardButton("◈ Edit Photos", callback_data="edit_photo_menu")
-            ],
-            [
-                InlineKeyboardButton("⌂ Home", callback_data="start_menu"),
-                InlineKeyboardButton("Next »", callback_data="settings_menu_2")
+                InlineKeyboardButton("⚙ Rename Format", callback_data="prompt_set_format"),
+                InlineKeyboardButton("⚙ My Channels", callback_data="user_channels_menu")
             ]
         ]
         
+        if is_admin:
+            buttons.append([InlineKeyboardButton("👑 Admin Panel", callback_data="admin_panel_1")])
+            
+        buttons.append([
+            InlineKeyboardButton("⌂ Home", callback_data="start_menu"),
+            InlineKeyboardButton("⬡ Close", callback_data="stats_close")
+        ])
+        
         text = (
-            "<blockquote><b>Settings Menu (Page 1/2)</b></blockquote>\n\n"
-            "<blockquote>Select an option below to configure the bot. "
-            "All changes are saved instantly to the database.</blockquote>"
+            "<blockquote><b>Personal Settings ✦</b></blockquote>\n\n"
+            "<blockquote>Customize how your manga files look and set up your own auto-posting channels. "
+            "All changes are saved privately for your account.</blockquote>"
         )
 
         pic = await _get_menu_photo("settings_p1")
@@ -70,90 +63,140 @@ async def settings_main_menu(client, callback_query):
             pic_url=pic
         )
     except Exception as e:
-        await callback_query.answer("Error opening settings page 1")
+        await callback_query.answer("Error opening personal settings")
 
-@Client.on_callback_query(filters.regex("^settings_menu_2$"))
-async def settings_main_menu_2(client, callback_query):
+# ==========================================
+# ◈ PREMIUM EXPLANATIONS (WHAT IT DOES)
+# ==========================================
+@Client.on_callback_query(filters.regex("^prompt_set_(caption|watermark|format)$"))
+async def prompt_settings_cb(client, callback_query):
+    key = callback_query.matches[0].group(1)
+    user_id = callback_query.from_user.id
+    
+    from Plugins.helper import user_states
+    user_states[user_id] = {"state": f"waiting_setting_{key}", "msg_id": callback_query.message.id}
+    
+    prompts = {
+        "caption": {
+            "title": "Post Caption",
+            "desc": "This sets the custom text/message that appears automatically under your downloaded manga files or channel posts.",
+            "action": "Please send your new caption text below..."
+        },
+        "watermark": {
+            "title": "Watermark Setup",
+            "desc": "This adds your channel's name or logo lightly on every manga page to prevent others from stealing your content.",
+            "action": "Please send your watermark text below..."
+        },
+        "format": {
+            "title": "Rename Format",
+            "desc": "This changes how your downloaded file is named. Use {manga_name} and {chapter} as tags. \n(e.g., {manga_name} - Chapter {chapter})",
+            "action": "Please send your new rename format below..."
+        }
+    }
+    
+    data = prompts[key]
+    text = (
+        f"╭─〔 <b>✦ {data['title']}</b> 〕─╮\n"
+        f"╰───────────────╯\n\n"
+        f"◈ <b>What it does:</b> <i>{data['desc']}</i>\n\n"
+        f"➤ <b>{data['action']}</b>\n"
+        f"<blockquote>Use the button below to cancel.</blockquote>"
+    )
+    
+    await edit_msg_with_pic(
+        callback_query.message, 
+        text, 
+        InlineKeyboardMarkup([[InlineKeyboardButton("« Cancel", callback_data="settings_menu")]])
+    )
+
+@Client.on_callback_query(filters.regex("^user_channels_menu$"))
+async def user_channels_menu(client, callback_query):
     try:
+        user_id = callback_query.from_user.id
         buttons = [
-            [
-                InlineKeyboardButton("⚙ Manage Channels", callback_data="channel_settings_menu")
-            ],
-            [
-                InlineKeyboardButton(f"❑ Auto-Post Loop: {'ON' if await Seishiro.get_monitoring_status() else 'OFF'}", callback_data="toggle_monitor")
-            ],
-            [
-                InlineKeyboardButton("⚙ View Progress", callback_data="view_progress"),
-                InlineKeyboardButton("⚙ Set Interval", callback_data="set_interval_btn")
-            ],
-            [
-                InlineKeyboardButton("⚔ ZIP Password", callback_data="set_password_btn"),
-                InlineKeyboardButton("✦ Watermark", callback_data="set_watermark_btn")
-            ],
-            [
-                InlineKeyboardButton("⚙ Scraper Source", callback_data="set_source_from_settings"),
-                InlineKeyboardButton("⚔ Manage Admins", callback_data="admin_menu_btn")
-            ],
-            [
-                InlineKeyboardButton("« Back", callback_data="settings_menu_1"),
-                InlineKeyboardButton("⌂ Home", callback_data="start_menu"),
-                InlineKeyboardButton("⚙ Close", callback_data="stats_close")
-            ]
+            [InlineKeyboardButton("⚙ Set Dump Channel", callback_data="prompt_set_dump")],
+            [InlineKeyboardButton("⚙ Set Update Channel", callback_data="prompt_set_update")],
+            [InlineKeyboardButton("« Back", callback_data="settings_menu"), InlineKeyboardButton("⌂ Home", callback_data="start_menu")]
         ]
         
-        text = (
-            "<blockquote><b>Settings Menu (Page 2/2)</b></blockquote>\n\n"
-            "<blockquote>Configure automation and backend control engine components.</blockquote>"
-        )
-
-        pic = await _get_menu_photo("settings_p2")
-
-        await edit_msg_with_pic(
-            message=callback_query.message,
-            text=text,
-            buttons=InlineKeyboardMarkup(buttons),
-            pic_url=pic
-        )
-    except Exception as e:
-        await callback_query.answer("Error opening settings page 2")
-
-@Client.on_callback_query(filters.regex("^channel_settings_menu$"))
-async def channel_settings_menu(client, callback_query):
-    try:
-        buttons = [
-            [
-                InlineKeyboardButton("⚙ Set Dump Channel", callback_data="header_dump_channel")
-            ],
-            [
-                InlineKeyboardButton("⚙ Set Update Channel", callback_data="set_channel_btn")
-            ],
-            [
-                InlineKeyboardButton("« Back", callback_data="settings_menu_2"),
-                InlineKeyboardButton("⌂ Home", callback_data="start_menu")
-            ]
-        ]
-        
-        dump_ch = await Seishiro.get_config("dump_channel")
-        update_ch = await Seishiro.get_default_channel()
+        dump_ch = await Seishiro.get_dump_channel(user_id)
+        update_ch = await Seishiro.get_default_channel(user_id)
         
         text = (
-            "<blockquote><b>⚙ Connected Channels Setup</b></blockquote>\n\n"
-            f"<b>Current Configuration:</b>\n"
+            "<blockquote><b>⚙ My Channels Setup</b></blockquote>\n\n"
+            f"<b>Your Configuration:</b>\n"
             f"❑ Dump Target: `{dump_ch if dump_ch else 'Not Set'}`\n"
             f"❑ Update Target: `{update_ch if update_ch else 'Not Set'}`\n\n"
-            "<blockquote>Manage your target upload destination structures below.</blockquote>"
+            "<blockquote>Connect your Telegram channels below so the bot can upload files directly to them.</blockquote>"
         )
-
         pic = await _get_menu_photo("fsub")
-
-        await edit_msg_with_pic(
-            message=callback_query.message,
-            text=text,
-            buttons=InlineKeyboardMarkup(buttons),
-            pic_url=pic
-        )
+        await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons), pic_url=pic)
     except Exception as e:
-        await callback_query.answer("Error opening channel settings menu")
+        await callback_query.answer("Error opening channels menu")
+
+@Client.on_callback_query(filters.regex("^prompt_set_(dump|update)$"))
+async def prompt_channel_cb(client, callback_query):
+    key = callback_query.matches[0].group(1)
+    user_id = callback_query.from_user.id
+    
+    from Plugins.helper import user_states
+    user_states[user_id] = {"state": f"waiting_setting_{key}", "msg_id": callback_query.message.id}
+    
+    desc = "This is where raw files are stored safely." if key == "dump" else "This is your main channel where the bot will post formatted manga updates."
+    
+    text = (
+        f"╭─〔 <b>⚙ {key.title()} Channel Setup</b> 〕─╮\n"
+        f"╰───────────────╯\n\n"
+        f"◈ <b>What it does:</b> <i>{desc}</i>\n\n"
+        f"➤ <b>Please forward a message from your channel, or send the Channel ID (e.g., -100123456789)...</b>\n"
+        f"<blockquote>Make sure the bot is an Admin in the channel!</blockquote>"
+    )
+    await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup([[InlineKeyboardButton("« Cancel", callback_data="user_channels_menu")]]))
+
+# ==========================================
+# ◈ ADMIN PANEL (Global Settings)
+# ==========================================
+@Client.on_callback_query(filters.regex("^admin_panel_1$"))
+async def admin_panel_1(client, callback_query):
+    try:
+        user_id = callback_query.from_user.id
+        if user_id != Config.USER_ID and not await Seishiro.is_admin(user_id):
+            await callback_query.answer("❌ Admins only.", show_alert=True)
+            return
+
+        buttons = [
+            [InlineKeyboardButton("◈ Edit Text", callback_data="edit_text_menu"), InlineKeyboardButton("◈ Edit Photos", callback_data="edit_photo_menu")],
+            [InlineKeyboardButton("✦ Banner Image", callback_data="set_banner_btn"), InlineKeyboardButton("✦ Cover Photo", callback_data="set_thumb_btn")],
+            [InlineKeyboardButton("✦ Stickers", callback_data="set_channel_stickers_btn"), InlineKeyboardButton("⚙ Text Links", callback_data="set_hyperlink_btn")],
+            [InlineKeyboardButton("« Back", callback_data="settings_menu"), InlineKeyboardButton("Next »", callback_data="admin_panel_2")]
+        ]
+        
+        text = "<blockquote><b>👑 Admin Panel (Page 1/2)</b></blockquote>\n\n<blockquote>Configure global UI components and visual texts.</blockquote>"
+        pic = await _get_menu_photo("settings_p1")
+        await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons), pic_url=pic)
+    except Exception as e:
+        await callback_query.answer("Error opening admin page 1")
+
+@Client.on_callback_query(filters.regex("^admin_panel_2$"))
+async def admin_panel_2(client, callback_query):
+    try:
+        user_id = callback_query.from_user.id
+        if user_id != Config.USER_ID and not await Seishiro.is_admin(user_id):
+            return
+
+        buttons = [
+            [InlineKeyboardButton(f"❑ Auto-Post Loop: {'ON' if await Seishiro.get_monitoring_status() else 'OFF'}", callback_data="toggle_monitor")],
+            [InlineKeyboardButton("⚙ View Progress", callback_data="view_progress"), InlineKeyboardButton("⚙ Set Interval", callback_data="set_interval_btn")],
+            [InlineKeyboardButton("⚙ Scraper Source", callback_data="set_source_from_settings"), InlineKeyboardButton("⚔ Manage Admins", callback_data="admin_menu_btn")],
+            [InlineKeyboardButton("❑ Zip Files", callback_data="set_compress_btn"), InlineKeyboardButton("⚔ ZIP Password", callback_data="set_password_btn")],
+            [InlineKeyboardButton("« Back", callback_data="admin_panel_1"), InlineKeyboardButton("⌂ Home", callback_data="start_menu")]
+        ]
+        
+        text = "<blockquote><b>👑 Admin Panel (Page 2/2)</b></blockquote>\n\n<blockquote>Configure automation, sources, and backend control engines.</blockquote>"
+        pic = await _get_menu_photo("settings_p2")
+        await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons), pic_url=pic)
+    except Exception as e:
+        await callback_query.answer("Error opening admin page 2")
 
 @Client.on_callback_query(filters.regex("^header_(?!dump_channel|source|auto_update_channels|auto_upload_channels|new_items)"))
 async def header_callback(client, callback_query):
@@ -169,43 +212,23 @@ async def set_source_menu(client, callback_query):
         user_id = callback_query.from_user.id
         if user_id not in user_data:
             user_data[user_id] = {}
-            
         if callback_query.data == "set_source_from_settings":
-            user_data[user_id]["source_back_target"] = "settings_menu_2"
+            user_data[user_id]["source_back_target"] = "admin_panel_2"
             
         back_target = user_data[user_id].get("source_back_target", "start_menu")
-
         current = await Seishiro.get_config('manga_source', 'mangadex')
         text = (
             "<b>⚙ Select Manga Source</b>\n\n"
             "<blockquote>Choose which source the bot should use for automatic updates and searching.</blockquote>\n\n"
             f"<b>Current Active:</b> <code>{current}</code>"
         )
-        
         buttons = [
-            [
-                InlineKeyboardButton(f"{'✦ ' if current == 'mangadex' else ''}MangaDex", callback_data="set_source_mangadex"),
-                InlineKeyboardButton(f"{'✦ ' if current == 'webcentral' else ''}WebCentral", callback_data="set_source_webcentral")
-            ],
-            [
-                InlineKeyboardButton(f"{'✦ ' if current == 'mangaforest' else ''}MangaForest", callback_data="set_source_mangaforest"),
-                InlineKeyboardButton(f"{'✦ ' if current == 'mangakakalot' else ''}Mangakakalot", callback_data="set_source_mangakakalot")
-            ],
-            [
-                InlineKeyboardButton(f"{'✦ ' if current == 'allmanga' else ''}AllManga", callback_data="set_source_allmanga"),
-                InlineKeyboardButton(f"{'✦ ' if current == 'hentai20' else ''}Hentai20", callback_data="set_source_hentai20")
-            ],
-            [
-                InlineKeyboardButton("« Back", callback_data=back_target),
-                InlineKeyboardButton("⌂ Home", callback_data="start_menu")
-            ]
+            [InlineKeyboardButton(f"{'✦ ' if current == 'mangadex' else ''}MangaDex", callback_data="set_source_mangadex"), InlineKeyboardButton(f"{'✦ ' if current == 'webcentral' else ''}WebCentral", callback_data="set_source_webcentral")],
+            [InlineKeyboardButton(f"{'✦ ' if current == 'mangaforest' else ''}MangaForest", callback_data="set_source_mangaforest"), InlineKeyboardButton(f"{'✦ ' if current == 'mangakakalot' else ''}Mangakakalot", callback_data="set_source_mangakakalot")],
+            [InlineKeyboardButton(f"{'✦ ' if current == 'allmanga' else ''}AllManga", callback_data="set_source_allmanga"), InlineKeyboardButton(f"{'✦ ' if current == 'hentai20' else ''}Hentai20", callback_data="set_source_hentai20")],
+            [InlineKeyboardButton("« Back", callback_data=back_target), InlineKeyboardButton("⌂ Home", callback_data="start_menu")]
         ]
-        
-        await edit_msg_with_pic(
-            message=callback_query.message,
-            text=text,
-            buttons=InlineKeyboardMarkup(buttons)
-        )
+        await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))
     except Exception as e:
         await callback_query.answer("Error opening source menu")
 
@@ -217,9 +240,8 @@ async def set_source_callback(client, callback_query):
     await set_source_menu(client, callback_query)
 
 # ==========================================
-# ◈ PREMIUM EDIT TEXT FLOW
+# ◈ PREMIUM EDIT TEXT FLOW (Admin)
 # ==========================================
-
 @Client.on_callback_query(filters.regex("^edit_text_menu$"))
 async def edit_text_menu_cb(client, callback_query):
     try:
@@ -228,16 +250,9 @@ async def edit_text_menu_cb(client, callback_query):
             [InlineKeyboardButton("◉ About Menu", callback_data="edit_ui_about")],
             [InlineKeyboardButton("◇ Help Menu", callback_data="edit_ui_help")],
             [InlineKeyboardButton("🔒 Lock Text", callback_data="edit_ui_lock")],
-            [
-                InlineKeyboardButton("« Back", callback_data="settings_menu_1"),
-                InlineKeyboardButton("⌂ Home", callback_data="start_menu")
-            ]
+            [InlineKeyboardButton("« Back", callback_data="admin_panel_1"), InlineKeyboardButton("⌂ Home", callback_data="start_menu")]
         ]
-        text = (
-            "<blockquote><b>◈ Edit UI Texts</b></blockquote>\n\n"
-            "<blockquote>Select a section below to customize its text. "
-            "HTML formatting is supported.</blockquote>"
-        )
+        text = "<blockquote><b>◈ Edit UI Texts</b></blockquote>\n\n<blockquote>Select a section below to customize its text. HTML formatting is supported.</blockquote>"
         await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))
     except Exception as e:
         await callback_query.answer("Error opening Edit Text menu")
@@ -246,71 +261,38 @@ async def edit_text_menu_cb(client, callback_query):
 async def edit_ui_step1(client, callback_query):
     try:
         key = callback_query.matches[0].group(1)
-        
         from Plugins.start import _default_start_caption, _default_about_text, _default_help_text, _default_lock_caption
-        
-        defaults = {
-            "start": _default_start_caption(),
-            "about": _default_about_text(),
-            "help": _default_help_text(),
-            "lock": _default_lock_caption()
-        }
-        
+        defaults = {"start": _default_start_caption(), "about": _default_about_text(), "help": _default_help_text(), "lock": _default_lock_caption()}
         current_text = await Seishiro.get_ui_text(f"ui_{key}", defaults[key])
         
         prompt = (
             f"╭─〔 <b>Current {key.title()} Text</b> 〕─╮\n"
-            f"╰───────────────╯\n\n"
-            f"{current_text}\n\n"
+            f"╰───────────────╯\n\n{current_text}\n\n"
             f"◈ <i>Please send the new text for this section below.</i>\n"
             f"<blockquote>Use the button below to cancel.</blockquote>"
         )
         
         user_id = callback_query.from_user.id
-        if user_id not in user_data:
-            user_data[user_id] = {}
-            
+        if user_id not in user_data: user_data[user_id] = {}
         from Plugins.helper import user_states
         user_states[user_id] = {"state": f"waiting_ui_{key}", "msg_id": callback_query.message.id}
-        
-        await edit_msg_with_pic(
-            callback_query.message, 
-            prompt, 
-            InlineKeyboardMarkup([[InlineKeyboardButton("« Cancel", callback_data="edit_text_menu")]])
-        )
+        await edit_msg_with_pic(callback_query.message, prompt, InlineKeyboardMarkup([[InlineKeyboardButton("« Cancel", callback_data="edit_text_menu")]]))
     except Exception as e:
         await callback_query.answer("Error initiating text edit")
 
 # ==========================================
-# ◈ PREMIUM EDIT PHOTOS FLOW
+# ◈ PREMIUM EDIT PHOTOS FLOW (Admin)
 # ==========================================
-
 @Client.on_callback_query(filters.regex("^edit_photo_menu$"))
 async def edit_photo_menu_cb(client, callback_query):
     try:
         buttons = [
-            [
-                InlineKeyboardButton("✦ Start Menu", callback_data="edit_pic_start"),
-                InlineKeyboardButton("◇ Help Menu", callback_data="edit_pic_help")
-            ],
-            [
-                InlineKeyboardButton("◉ About Menu", callback_data="edit_pic_about"),
-                InlineKeyboardButton("⚙ Settings P1", callback_data="edit_pic_settings_p1")
-            ],
-            [
-                InlineKeyboardButton("⚙ Settings P2", callback_data="edit_pic_settings_p2"),
-                InlineKeyboardButton("🔒 FSub Menu", callback_data="edit_pic_fsub")
-            ],
-            [
-                InlineKeyboardButton("« Back", callback_data="settings_menu_1"),
-                InlineKeyboardButton("⌂ Home", callback_data="start_menu")
-            ]
+            [InlineKeyboardButton("✦ Start Menu", callback_data="edit_pic_start"), InlineKeyboardButton("◇ Help Menu", callback_data="edit_pic_help")],
+            [InlineKeyboardButton("◉ About Menu", callback_data="edit_pic_about"), InlineKeyboardButton("⚙ Settings P1", callback_data="edit_pic_settings_p1")],
+            [InlineKeyboardButton("⚙ Settings P2", callback_data="edit_pic_settings_p2"), InlineKeyboardButton("🔒 FSub Menu", callback_data="edit_pic_fsub")],
+            [InlineKeyboardButton("« Back", callback_data="admin_panel_1"), InlineKeyboardButton("⌂ Home", callback_data="start_menu")]
         ]
-        text = (
-            "<blockquote><b>◈ Edit UI Photos</b></blockquote>\n\n"
-            "<blockquote>Select a section below to customize its photo. "
-            "Images are saved as lightweight file_ids without DB load.</blockquote>"
-        )
+        text = "<blockquote><b>◈ Edit UI Photos</b></blockquote>\n\n<blockquote>Select a section below to customize its photo. Images are saved as lightweight file_ids without DB load.</blockquote>"
         await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))
     except Exception as e:
         await callback_query.answer("Error opening Edit Photo menu")
@@ -319,53 +301,68 @@ async def edit_photo_menu_cb(client, callback_query):
 async def edit_pic_step1(client, callback_query):
     try:
         key = callback_query.matches[0].group(1)
-        
         prompt = (
-            f"╭─〔 <b>ᴇᴅɪᴛ ᴘʜᴏᴛᴏs ✦</b> 〕─╮\n"
-            f"╰───────────────╯\n\n"
+            f"╭─〔 <b>ᴇᴅɪᴛ ᴘʜᴏᴛᴏs ✦</b> 〕─╮\n╰───────────────╯\n\n"
             f"<blockquote>✦ ›› ᴘʟᴇᴀsᴇ sᴇɴᴅ ᴀ ɴᴇᴡ ᴘʜᴏᴛᴏ ꜰᴏʀ {key.replace('_', ' ').upper()}... ❞</blockquote>\n"
             f"<blockquote>Use the button below to cancel.</blockquote>"
         )
-        
         user_id = callback_query.from_user.id
         from Plugins.helper import user_states
-        
         user_states[user_id] = {"state": f"waiting_photo_{key}", "msg_id": callback_query.message.id}
-        
-        await edit_msg_with_pic(
-            callback_query.message, 
-            prompt, 
-            InlineKeyboardMarkup([[InlineKeyboardButton("« Cancel", callback_data="edit_photo_menu")]])
-        )
+        await edit_msg_with_pic(callback_query.message, prompt, InlineKeyboardMarkup([[InlineKeyboardButton("« Cancel", callback_data="edit_photo_menu")]]))
     except Exception as e:
         await callback_query.answer("Error initiating photo edit")
 
-
-        # ==========================================
+# ==========================================
 # ◈ MESSAGE HANDLERS (FSM CATCHERS)
 # ==========================================
-
-@Client.on_message(filters.private & filters.text & ~filters.command(["start", "help", "cancel"]))
-async def capture_ui_text(client, message):
+@Client.on_message(filters.private & (filters.text | filters.forwarded) & ~filters.command(["start", "help", "cancel"]))
+async def capture_ui_and_settings(client, message):
     user_id = message.from_user.id
     from Plugins.helper import user_states
     state_entry = user_states.get(user_id)
     if not isinstance(state_entry, dict):
         return
     
-    # Fail-Safe for Photo State
-    if state_entry.get("state", "").startswith("waiting_photo_"):
+    state = state_entry.get("state", "")
+    
+    if state.startswith("waiting_photo_"):
         await message.reply_text("❗ <i>Please send a PHOTO, not text. Or send /cancel to abort.</i>", parse_mode=enums.ParseMode.HTML)
         return
         
-    if state_entry.get("state", "").startswith("waiting_ui_"):
-        state = state_entry["state"]
+    if state.startswith("waiting_ui_"):
         key = state.replace("waiting_ui_", "")
-        new_text = message.text
-        await Seishiro.set_ui_text(f"ui_{key}", new_text)
+        await Seishiro.set_ui_text(f"ui_{key}", message.text)
         del user_states[user_id]
-        await message.reply_text("◈ <i>Text updated successfully.</i>", parse_mode=enums.ParseMode.HTML)
+        await message.reply_text("◈ <i>UI Text updated successfully.</i>", parse_mode=enums.ParseMode.HTML)
 
+    elif state.startswith("waiting_setting_"):
+        key = state.replace("waiting_setting_", "")
+        new_text = message.text or str(message.forward_from_chat.id if message.forward_from_chat else "")
+        
+        if key == "caption":
+            await Seishiro.set_caption(new_text, user_id=user_id)
+        elif key == "watermark":
+            await Seishiro.set_watermark(text=new_text, user_id=user_id)
+        elif key == "format":
+            await Seishiro.set_format(new_text, user_id=user_id)
+        elif key == "dump":
+            try:
+                ch_id = int(new_text)
+                await Seishiro.set_dump_channel(ch_id, user_id=user_id)
+            except ValueError:
+                await message.reply_text("❌ <i>Invalid Channel ID. Make sure it's a number (e.g., -100...). Try again.</i>", parse_mode=enums.ParseMode.HTML)
+                return
+        elif key == "update":
+            try:
+                ch_id = int(new_text)
+                await Seishiro.set_default_channel(ch_id, user_id=user_id)
+            except ValueError:
+                await message.reply_text("❌ <i>Invalid Channel ID. Make sure it's a number (e.g., -100...). Try again.</i>", parse_mode=enums.ParseMode.HTML)
+                return
+
+        del user_states[user_id]
+        await message.reply_text(f"◈ <i>{key.title()} updated successfully for your account.</i>", parse_mode=enums.ParseMode.HTML)
 
 @Client.on_message(filters.private & filters.photo & ~filters.command(["start", "help", "cancel"]))
 async def capture_ui_photo(client, message):
@@ -378,11 +375,7 @@ async def capture_ui_photo(client, message):
     if state_entry.get("state", "").startswith("waiting_photo_"):
         state = state_entry["state"]
         key = state.replace("waiting_photo_", "")
-        
-        # Catching the photo file_id
         file_id = message.photo.file_id
-        
         await Seishiro.set_ui_photo(key, file_id)
         del user_states[user_id]
-        
         await message.reply_text("◈ <i>Photo updated successfully.</i>", parse_mode=enums.ParseMode.HTML)
