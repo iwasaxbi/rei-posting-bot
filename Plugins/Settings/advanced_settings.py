@@ -8,9 +8,7 @@ from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from database.database import Seishiro
 from Plugins.helper import admin, get_styled_text, user_states, edit_msg_with_pic
 from Plugins.Settings.input_helper import timeout_handler
-from Plugins.Settings.main_settings import settings_main_menu_2 # Imported for UI redraw if needed
 import asyncio
-
 
 @Client.on_callback_query(filters.regex("^set_hyperlink_btn$"))
 async def set_hyperlink_cb(client, callback_query):
@@ -27,10 +25,10 @@ async def set_hyperlink_cb(client, callback_query):
         from Plugins.Settings.advanced_settings_menu import advanced_settings_menu_cb
         await advanced_settings_menu_cb(client, callback_query)
     except Exception:
-        # Fallback to general settings menu if isolated custom menu callback doesn't exist
+        # 🏆 OFFICIAL FIX: Fallback redirected to the new Premium Admin Panel
         try:
-            from Plugins.Settings.main_settings import settings_menu_2_cb
-            await settings_menu_2_cb(client, callback_query)
+            from Plugins.Settings.main_settings import admin_panel_1
+            await admin_panel_1(client, callback_query)
         except Exception:
             pass
 
