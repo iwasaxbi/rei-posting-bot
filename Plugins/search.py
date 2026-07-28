@@ -4,6 +4,7 @@ import shutil
 import re
 import tempfile
 import os
+import gc
 from pathlib import Path
 
 from pyrogram import Client, filters, enums
@@ -376,15 +377,33 @@ async def chapter_input_handler(client, message):
         return
 
     if not selected_chapters:
-        await message.reply("❌ No chapters found matching that input.")
+        chapter_nums = sorted({float(ch.get('chapter', 0)) for ch in all_chapters})
+        if chapter_nums:
+            lo, hi = chapter_nums[0], chapter_nums[-1]
+            lo_str = str(int(lo)) if lo == int(lo) else str(lo)
+            hi_str = str(int(hi)) if hi == int(hi) else str(hi)
+            await message.reply(
+                f"◆ No chapters found matching <code>{user_input}</code>.\n\n"
+                f"<blockquote>This manga has chapters from <b>{lo_str}</b> to <b>{hi_str}</b> "
+                f"({len(chapter_nums)} total). Send a number in that range.</blockquote>",
+                parse_mode=enums.ParseMode.HTML
+            )
+        else:
+            await message.reply("❌ No chapters found matching that input.")
         return
 
     clear_stop_flag(user_id)
+    total = len(selected_chapters)
     status_msg = await message.reply(
-        f"<i>downloading {len(selected_chapters)} chapters as {fmt.upper()}...</i>",
-        reply_markup=get_stop_markup()
+        f"╭──〔 <b>Downloading</b> 〕──╮\n"
+        f"<blockquote>◈ <b>Manga:</b> <i>{info.get('title', 'Unknown')}</i>\n"
+        f"◈ <b>Chapters:</b> <i>{total}</i>\n"
+        f"◈ <b>Progress:</b> <i>0/{total}</i></blockquote>",
+        reply_markup=get_stop_markup(),
+        parse_mode=enums.ParseMode.HTML
     )
 
+    done = 0
     try:
         downloader = Downloader(Config)
         for chapter in selected_chapters:
@@ -395,15 +414,18 @@ async def chapter_input_handler(client, message):
                 image_urls = await api.get_chapter_images(chapter['id'])
 
             if not image_urls:
+                done += 1
                 continue
 
             if is_stopped(user_id):
                 break
 
+            output_file = None
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
                 success = await downloader.download_images(image_urls, tmp_path)
                 if not success:
+                    done += 1
                     continue
 
                 if is_stopped(user_id):
@@ -423,6 +445,29 @@ async def chapter_input_handler(client, message):
                         document=str(output_file),
                         caption=f"<b>{info.get('title')}</b>\nChapter {chapter.get('chapter')} [{fmt.upper()}]"
                     )
+
+            # Explicit cleanup after every chapter - the temp dir (images) is
+            # already gone via the `with` block above; this also drops the
+            # PDF page objects and forces a GC pass so a 20+ chapter range
+            # download can't accumulate memory across iterations the way the
+            # earlier OOM crash did.
+            output_file = None
+            done += 1
+            gc.collect()
+
+            try:
+                await status_msg.edit_text(
+                    f"╭──〔 <b>Downloading</b> 〕──╮\n"
+                    f"<blockquote>◈ <b>Manga:</b> <i>{info.get('title', 'Unknown')}</i>\n"
+                    f"◈ <b>Chapters:</b> <i>{total}</i>\n"
+                    f"◈ <b>Progress:</b> <i>{done}/{total}</i></blockquote>",
+                    reply_markup=get_stop_markup(),
+                    parse_mode=enums.ParseMode.HTML
+                )
+            except Exception:
+                pass
+
+            await asyncio.sleep(0.3)
 
         if not is_stopped(user_id):
             await status_msg.delete()
@@ -480,14 +525,24 @@ async def dl_all_cb(client, callback_query):
         return
 
     clear_stop_flag(user_id)
+    total = len(all_chapters)
     status_msg = await callback_query.message.reply(
-        f"<i>downloading all {len(all_chapters)} chapters as {fmt.upper()}...</i>",
-        reply_markup=get_stop_markup()
+        f"╭──〔 <b>Downloading All</b> 〕──╮\n"
+        f"<blockquote>◈ <b>Manga:</b> <i>{info.get('title', 'Unknown')}</i>\n"
+        f"◈ <b>Chapters:</b> <i>{total}</i>\n"
+        f"◈ <b>Progress:</b> <i>0/{total}</i></blockquote>",
+        reply_markup=get_stop_markup(),
+        parse_mode=enums.ParseMode.HTML
     )
 
+    # Sorted oldest-first so PDFs always arrive in reading order, regardless
+    # of what order the source API returned them in.
+    ordered_chapters = sorted(all_chapters, key=lambda c: float(c.get('chapter', 0)))
+
+    done = 0
     try:
         downloader = Downloader(Config)
-        for chapter in all_chapters:
+        for chapter in ordered_chapters:
             if is_stopped(user_id):
                 break
 
@@ -495,15 +550,18 @@ async def dl_all_cb(client, callback_query):
                 image_urls = await api.get_chapter_images(chapter['id'])
 
             if not image_urls:
+                done += 1
                 continue
 
             if is_stopped(user_id):
                 break
 
+            output_file = None
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
                 success = await downloader.download_images(image_urls, tmp_path)
                 if not success:
+                    done += 1
                     continue
 
                 if is_stopped(user_id):
@@ -523,6 +581,24 @@ async def dl_all_cb(client, callback_query):
                         document=str(output_file),
                         caption=f"<b>{info.get('title')}</b>\nChapter {chapter.get('chapter')} [{fmt.upper()}]"
                     )
+
+            output_file = None
+            done += 1
+            gc.collect()
+
+            try:
+                await status_msg.edit_text(
+                    f"╭──〔 <b>Downloading All</b> 〕──╮\n"
+                    f"<blockquote>◈ <b>Manga:</b> <i>{info.get('title', 'Unknown')}</i>\n"
+                    f"◈ <b>Chapters:</b> <i>{total}</i>\n"
+                    f"◈ <b>Progress:</b> <i>{done}/{total}</i></blockquote>",
+                    reply_markup=get_stop_markup(),
+                    parse_mode=enums.ParseMode.HTML
+                )
+            except Exception:
+                pass
+
+            await asyncio.sleep(0.3)
 
         if not is_stopped(user_id):
             await status_msg.delete()
