@@ -66,6 +66,16 @@ def _default_lock_caption():
 # ◈ ASYNC FETCHERS
 # ==========================================
 
+async def _get_menu_photo(key: str):
+    """Fetch custom photo from MongoDB, fallback to Config/Default"""
+    photo = await Seishiro.get_ui_photo(key)
+    if photo:
+        return photo
+    
+    if hasattr(Config, "PICS") and Config.PICS:
+        return random.choice(Config.PICS)
+    return "https://ibb.co/Y7JxBDPp"
+
 async def _build_start_caption():
     return await Seishiro.get_ui_text("ui_start", _default_start_caption())
 
@@ -224,10 +234,9 @@ async def start_msg(client, message):
 
         caption = await _build_start_caption()
 
-        if hasattr(Config, "PICS") and Config.PICS:
-            START_PIC = random.choice(Config.PICS)
-        else:
-            START_PIC = "https://ibb.co/Y7JxBDPp"
+        # ─── NAYA CODE YAHAN HAI ───
+        START_PIC = await _get_menu_photo("start")
+        # ───────────────────────────
 
         buttons = _build_start_buttons()
 
@@ -255,6 +264,7 @@ async def start_menu_cb(client, callback_query):
     try:
         caption = await _build_start_caption()
         buttons = _build_start_buttons()
+        # Note: About aur Help ke liye humein helper.py me changes karne honge
         await edit_msg_with_pic(callback_query.message, caption, buttons)
         await callback_query.answer()
     except Exception as e:
@@ -304,10 +314,11 @@ async def confirm_share_unlock_cb(client, callback_query):
         await callback_query.answer("Unlocked! Enjoy the bot.", show_alert=True)
 
         caption = await _build_start_caption()
-        if hasattr(Config, "PICS") and Config.PICS:
-            START_PIC = random.choice(Config.PICS)
-        else:
-            START_PIC = "https://ibb.co/Y7JxBDPp"
+        
+        # ─── NAYA CODE YAHAN BHI HAI ───
+        START_PIC = await _get_menu_photo("start")
+        # ───────────────────────────────
+        
         buttons = _build_start_buttons()
 
         try:
