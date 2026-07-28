@@ -2,11 +2,14 @@
 # Don't Remove Credit
 # Telegram Channel @PROAXBI
 
+import logging
 from pyrogram import Client, filters, enums
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from config import Config
 from database.database import Seishiro
-from Plugins.helper import edit_msg_with_pic, user_data
+from Plugins.helper import edit_msg_with_pic, user_data, user_states
+
+logger = logging.getLogger(__name__)
 
 @Client.on_callback_query(filters.regex("^settings_menu$|^settings_menu_1$"))
 async def settings_main_menu(client, callback_query):
@@ -34,7 +37,8 @@ async def settings_main_menu(client, callback_query):
                 InlineKeyboardButton("⚙ Text Links", callback_data="set_hyperlink_btn")
             ],
             [
-                InlineKeyboardButton("◈ Edit Text", callback_data="edit_text_menu")
+                InlineKeyboardButton("◈ Edit Text", callback_data="edit_text_menu"),
+                InlineKeyboardButton("◈ Edit Photos", callback_data="edit_photo_menu")
             ],
             [
                 InlineKeyboardButton("⌂ Home", callback_data="start_menu"),
@@ -225,7 +229,6 @@ async def edit_ui_step1(client, callback_query):
     try:
         key = callback_query.matches[0].group(1)
         
-        # Importing default text blocks dynamically from start.py
         from Plugins.start import _default_start_caption, _default_about_text, _default_help_text, _default_lock_caption
         
         defaults = {
@@ -249,7 +252,6 @@ async def edit_ui_step1(client, callback_query):
         if user_id not in user_data:
             user_data[user_id] = {}
             
-        from Plugins.helper import user_states
         user_states[user_id] = {"state": f"waiting_ui_{key}", "msg_id": callback_query.message.id}
         
         await edit_msg_with_pic(
@@ -260,13 +262,80 @@ async def edit_ui_step1(client, callback_query):
     except Exception as e:
         await callback_query.answer("Error initiating text edit")
 
+# ==========================================
+# ◈ PREMIUM EDIT PHOTOS FLOW
+# ==========================================
+
+@Client.on_callback_query(filters.regex("^edit_photo_menu$"))
+async def edit_photo_menu_cb(client, callback_query):
+    try:
+        buttons = [
+            [
+                InlineKeyboardButton("✦ Start Menu", callback_data="edit_pic_start"),
+                InlineKeyboardButton("◇ Help Menu", callback_data="edit_pic_help")
+            ],
+            [
+                InlineKeyboardButton("◉ About Menu", callback_data="edit_pic_about"),
+                InlineKeyboardButton("⚙ Settings P1", callback_data="edit_pic_settings_p1")
+            ],
+            [
+                InlineKeyboardButton("⚙ Settings P2", callback_data="edit_pic_settings_p2"),
+                InlineKeyboardButton("🔒 FSub Menu", callback_data="edit_pic_fsub")
+            ],
+            [
+                InlineKeyboardButton("« Back", callback_data="settings_menu_1"),
+                InlineKeyboardButton("⌂ Home", callback_data="start_menu")
+            ]
+        ]
+        text = (
+            "<blockquote><b>◈ Edit UI Photos</b></blockquote>\n\n"
+            "<blockquote>Select a section below to customize its photo. "
+            "Images are saved as lightweight file_ids without DB load.</blockquote>"
+        )
+        await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))
+    except Exception as e:
+        await callback_query.answer("Error opening Edit Photo menu")
+
+@Client.on_callback_query(filters.regex("^edit_pic_(start|help|about|settings_p1|settings_p2|fsub)$"))
+async def edit_pic_step1(client, callback_query):
+    try:
+        key = callback_query.matches[0].group(1)
+        
+        prompt = (
+            f"╭─〔 <b>ᴇᴅɪᴛ ᴘʜᴏᴛᴏs ✦</b> 〕─╮\n"
+            f"╰───────────────╯\n\n"
+            f"<blockquote>✦ ›› ᴘʟᴇᴀsᴇ sᴇɴᴅ ᴀ ɴᴇᴡ ᴘʜᴏᴛᴏ ꜰᴏʀ {key.replace('_', ' ').upper()}... ❞</blockquote>\n"
+            f"<blockquote>Use the button below to cancel.</blockquote>"
+        )
+        
+        user_id = callback_query.from_user.id
+        user_states[user_id] = {"state": f"waiting_photo_{key}", "msg_id": callback_query.message.id}
+        
+        await edit_msg_with_pic(
+            callback_query.message, 
+            prompt, 
+            InlineKeyboardMarkup([[InlineKeyboardButton("« Cancel", callback_data="edit_photo_menu")]])
+        )
+    except Exception as e:
+        await callback_query.answer("Error initiating photo edit")
+
+# ==========================================
+# FSM MESSAGE HANDLERS (CRASH-PROOF)
+# ==========================================
+
 @Client.on_message(filters.private & filters.text & ~filters.command(["start", "help", "cancel"]))
 async def capture_ui_text(client, message):
     user_id = message.from_user.id
-    from Plugins.helper import user_states
     state_entry = user_states.get(user_id)
     if not isinstance(state_entry, dict):
         return
+    
+    # ─── FAIL-SAFE: Agar photo ka wait hai aur user ne text bhej diya ───
+    if state_entry.get("state", "").startswith("waiting_photo_"):
+        await message.reply_text("❗ <i>Please send a PHOTO, not text. Or send /cancel to abort.</i>", parse_mode=enums.ParseMode.HTML)
+        return
+    # ────────────────────────────────────────────────────────────────
+        
     if state_entry.get("state", "").startswith("waiting_ui_"):
         state = state_entry["state"]
         key = state.replace("waiting_ui_", "")
@@ -274,3 +343,22 @@ async def capture_ui_text(client, message):
         await Seishiro.set_ui_text(f"ui_{key}", new_text)
         del user_states[user_id]
         await message.reply_text("◈ <i>Text updated successfully.</i>", parse_mode=enums.ParseMode.HTML)
+
+@Client.on_message(filters.private & filters.photo & ~filters.command(["start", "help", "cancel"]))
+async def capture_ui_photo(client, message):
+    user_id = message.from_user.id
+    state_entry = user_states.get(user_id)
+    if not isinstance(state_entry, dict):
+        return
+        
+    if state_entry.get("state", "").startswith("waiting_photo_"):
+        state = state_entry["state"]
+        key = state.replace("waiting_photo_", "")
+        
+        # Sirf photo ka string file_id le rahe hain, image download nahi hogi (Zero Load)
+        file_id = message.photo.file_id
+        
+        await Seishiro.set_ui_photo(key, file_id)
+        del user_states[user_id]
+        
+        await message.reply_text("◈ <i>Photo updated successfully.</i>", parse_mode=enums.ParseMode.HTML)

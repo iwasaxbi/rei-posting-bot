@@ -29,7 +29,7 @@ class Master:
         self.upload_data = self.database['upload_data']
         self.manga_chapters = self.database['manga_chapters']
         self.caption_format = self.database['caption_format']
-        self.del_timer_data = self.database['del_timer_data']  # Cleaned up duplicate assignment
+        self.del_timer_data = self.database['del_timer_data']
         self.interval_time = self.database['interval_time']
         self.manga_cache = self.database['manga_cache']
         self.temp_cache = self.database['temp_cache']
@@ -254,15 +254,15 @@ class Master:
         data = await self.del_timer_data.find_one({})
         if data:
             return data.get('value', 600)
-        return 600  # Standardized default value from fallback
+        return 600
 
     async def set_check_interval(self, interval: int) -> bool:
         """Set the monitoring check interval in seconds"""
         try:
             if interval < 60:
-                interval = 60  # Minimum 1 minute
+                interval = 60
             elif interval > 3600:
-                interval = 3600  # Maximum 1 hour
+                interval = 3600
 
             await self.interval_time.update_one(
                 {"_id": "bot_config"},
@@ -277,10 +277,10 @@ class Master:
     async def get_check_interval(self) -> int:
         """Get the current monitoring check interval"""
         try:
-            config_doc = await self.interval_time.find_one({"_id": "bot_config"})  # Renamed variable
+            config_doc = await self.interval_time.find_one({"_id": "bot_config"})
             if config_doc and "check_interval" in config_doc:
                 return config_doc["check_interval"]
-            return 300  # Default 5 minutes
+            return 300
         except Exception as e:
             logging.error(f"Error getting check interval: {e}")
             return 300
@@ -745,4 +745,28 @@ class Master:
         except Exception as e:
             logging.error(f"Error setting UI text {key}: {e}")
             return False
+
+    async def get_ui_photo(self, key: str) -> Optional[str]:
+        """Fetch custom UI photo file_id."""
+        try:
+            doc = await self.database['ui_photos'].find_one({"_id": key})
+            return doc.get("file_id") if doc else None
+        except Exception as e:
+            logging.error(f"Error getting UI photo {key}: {e}")
+            return None
+
+    async def set_ui_photo(self, key: str, file_id: str) -> bool:
+        """Save custom UI photo file_id."""
+        try:
+            await self.database['ui_photos'].update_one(
+                {"_id": key},
+                {"$set": {"file_id": file_id, "updated_at": datetime.utcnow()}},
+                upsert=True
+            )
+            return True
+        except Exception as e:
+            logging.error(f"Error setting UI photo {key}: {e}")
+            return False
+
+
 Seishiro = Master(Config.DB_URL, Config.DB_NAME)

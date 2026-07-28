@@ -1,7 +1,4 @@
-# CantarellaBots
-# Don't Remove Credit
-# Telegram Channel @CantarellaBots
-# Support group @rexbotschat
+
 
 import asyncio
 import logging
