@@ -264,13 +264,13 @@ async def edit_ui_step1(client, callback_query):
 async def capture_ui_text(client, message):
     user_id = message.from_user.id
     from Plugins.helper import user_states
-    
-    if user_id in user_states and user_states[user_id].get("state", "").startswith("waiting_ui_"):
-        state = user_states[user_id]["state"]
+    state_entry = user_states.get(user_id)
+    if not isinstance(state_entry, dict):
+        return
+    if state_entry.get("state", "").startswith("waiting_ui_"):
+        state = state_entry["state"]
         key = state.replace("waiting_ui_", "")
-        new_text = message.text 
-        
+        new_text = message.text
         await Seishiro.set_ui_text(f"ui_{key}", new_text)
         del user_states[user_id]
-        
         await message.reply_text("◈ <i>Text updated successfully.</i>", parse_mode=enums.ParseMode.HTML)
