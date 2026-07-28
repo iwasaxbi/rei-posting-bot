@@ -2,14 +2,23 @@
 # Don't Remove Credit
 # Telegram Channel @PROAXBI
 
-import logging
+import random
 from pyrogram import Client, filters, enums
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from config import Config
 from database.database import Seishiro
-from Plugins.helper import edit_msg_with_pic, user_data, user_states
+from Plugins.helper import edit_msg_with_pic, user_data
 
-logger = logging.getLogger(__name__)
+# ==========================================
+# ◈ ASYNC PHOTO FETCHER
+# ==========================================
+async def _get_menu_photo(key: str):
+    photo = await Seishiro.get_ui_photo(key)
+    if photo:
+        return photo
+    if hasattr(Config, "PICS") and Config.PICS:
+        return random.choice(Config.PICS)
+    return "https://ibb.co/Y7JxBDPp"
 
 @Client.on_callback_query(filters.regex("^settings_menu$|^settings_menu_1$"))
 async def settings_main_menu(client, callback_query):
@@ -52,10 +61,13 @@ async def settings_main_menu(client, callback_query):
             "All changes are saved instantly to the database.</blockquote>"
         )
 
+        pic = await _get_menu_photo("settings_p1")
+
         await edit_msg_with_pic(
             message=callback_query.message,
             text=text,
-            buttons=InlineKeyboardMarkup(buttons)
+            buttons=InlineKeyboardMarkup(buttons),
+            pic_url=pic
         )
     except Exception as e:
         await callback_query.answer("Error opening settings page 1")
@@ -94,10 +106,13 @@ async def settings_main_menu_2(client, callback_query):
             "<blockquote>Configure automation and backend control engine components.</blockquote>"
         )
 
+        pic = await _get_menu_photo("settings_p2")
+
         await edit_msg_with_pic(
             message=callback_query.message,
             text=text,
-            buttons=InlineKeyboardMarkup(buttons)
+            buttons=InlineKeyboardMarkup(buttons),
+            pic_url=pic
         )
     except Exception as e:
         await callback_query.answer("Error opening settings page 2")
@@ -129,10 +144,13 @@ async def channel_settings_menu(client, callback_query):
             "<blockquote>Manage your target upload destination structures below.</blockquote>"
         )
 
+        pic = await _get_menu_photo("fsub")
+
         await edit_msg_with_pic(
             message=callback_query.message,
             text=text,
-            buttons=InlineKeyboardMarkup(buttons)
+            buttons=InlineKeyboardMarkup(buttons),
+            pic_url=pic
         )
     except Exception as e:
         await callback_query.answer("Error opening channel settings menu")
@@ -252,6 +270,7 @@ async def edit_ui_step1(client, callback_query):
         if user_id not in user_data:
             user_data[user_id] = {}
             
+        from Plugins.helper import user_states
         user_states[user_id] = {"state": f"waiting_ui_{key}", "msg_id": callback_query.message.id}
         
         await edit_msg_with_pic(
@@ -309,6 +328,8 @@ async def edit_pic_step1(client, callback_query):
         )
         
         user_id = callback_query.from_user.id
+        from Plugins.helper import user_states
+        
         user_states[user_id] = {"state": f"waiting_photo_{key}", "msg_id": callback_query.message.id}
         
         await edit_msg_with_pic(
@@ -318,47 +339,3 @@ async def edit_pic_step1(client, callback_query):
         )
     except Exception as e:
         await callback_query.answer("Error initiating photo edit")
-
-# ==========================================
-# FSM MESSAGE HANDLERS (CRASH-PROOF)
-# ==========================================
-
-@Client.on_message(filters.private & filters.text & ~filters.command(["start", "help", "cancel"]))
-async def capture_ui_text(client, message):
-    user_id = message.from_user.id
-    state_entry = user_states.get(user_id)
-    if not isinstance(state_entry, dict):
-        return
-    
-    # ─── FAIL-SAFE: Agar photo ka wait hai aur user ne text bhej diya ───
-    if state_entry.get("state", "").startswith("waiting_photo_"):
-        await message.reply_text("❗ <i>Please send a PHOTO, not text. Or send /cancel to abort.</i>", parse_mode=enums.ParseMode.HTML)
-        return
-    # ────────────────────────────────────────────────────────────────
-        
-    if state_entry.get("state", "").startswith("waiting_ui_"):
-        state = state_entry["state"]
-        key = state.replace("waiting_ui_", "")
-        new_text = message.text
-        await Seishiro.set_ui_text(f"ui_{key}", new_text)
-        del user_states[user_id]
-        await message.reply_text("◈ <i>Text updated successfully.</i>", parse_mode=enums.ParseMode.HTML)
-
-@Client.on_message(filters.private & filters.photo & ~filters.command(["start", "help", "cancel"]))
-async def capture_ui_photo(client, message):
-    user_id = message.from_user.id
-    state_entry = user_states.get(user_id)
-    if not isinstance(state_entry, dict):
-        return
-        
-    if state_entry.get("state", "").startswith("waiting_photo_"):
-        state = state_entry["state"]
-        key = state.replace("waiting_photo_", "")
-        
-        # Sirf photo ka string file_id le rahe hain, image download nahi hogi (Zero Load)
-        file_id = message.photo.file_id
-        
-        await Seishiro.set_ui_photo(key, file_id)
-        del user_states[user_id]
-        
-        await message.reply_text("◈ <i>Photo updated successfully.</i>", parse_mode=enums.ParseMode.HTML)
