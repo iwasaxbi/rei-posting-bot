@@ -237,13 +237,6 @@ class Downloader:
             if not img_files:
                 return None
 
-            expected_pages = {int(p.stem) for p in img_files if p.stem.isdigit()}
-            if expected_pages:
-                full_range = set(range(min(expected_pages), max(expected_pages) + 1))
-                gaps = sorted(full_range - expected_pages)
-                if gaps:
-                    logger.warning(f"Missing page numbers in {chapter_dir.name}: {gaps}")
-
             final_images = []
             if intro and intro.exists(): final_images.append(intro)
             final_images.extend(img_files)
@@ -252,99 +245,36 @@ class Downloader:
             if not final_images:
                 return None
 
-            q = quality if quality is not None else 78
-            target_width = 850
-            page_height = 3200
+            q = quality if quality is not None else 65  # Safe fixed quality to bypass loops
 
-            saved_pages = []
-            canvas = Image.new('RGB', (target_width, page_height), 'white')
-            canvas_y = 0
+            # ─── PREMIUM FIX: Generator Streaming (0% RAM Bloat) ───
+            # Ye function ek time pe sirf ek image load karega aur direct disk pe push karega
+            def page_generator():
+                for img_path in final_images[1:]:
+                    with Image.open(img_path) as img:
+                        if img.mode != 'RGB':
+                            img = img.convert('RGB')
+                        if watermark:
+                            img = self.apply_watermark(img, watermark)
+                        yield img
 
-            def flush_canvas(y_filled):
-                nonlocal canvas, canvas_y
-                if y_filled <= 0:
-                    canvas.close()
-                    canvas = Image.new('RGB', (target_width, page_height), 'white')
-                    canvas_y = 0
-                    return
-                page = canvas.crop((0, 0, target_width, y_filled))
-                saved_pages.append(page.copy())
-                page.close()
-                canvas.close()
-                canvas = Image.new('RGB', (target_width, page_height), 'white')
-                canvas_y = 0
-
-            for img_path in final_images:
-                img = Image.open(img_path)
-                if img.mode != 'RGB':
-                    img = img.convert('RGB')
-                if img.width != target_width:
-                    ratio = target_width / img.width
-                    new_height = int(img.height * ratio)
-                    img = img.resize((target_width, new_height), Image.Resampling.LANCZOS)
+            # Fast Direct-to-Disk Writing
+            with Image.open(final_images[0]) as first_page:
+                if first_page.mode != 'RGB':
+                    first_page = first_page.convert('RGB')
                 if watermark:
-                    img = self.apply_watermark(img, watermark)
-
-                img_remaining_y = 0
-                img_h = img.height
-
-                while img_remaining_y < img_h:
-                    space_left = page_height - canvas_y
-                    chunk_h = min(space_left, img_h - img_remaining_y)
-
-                    if chunk_h > 0:
-                        crop = img.crop((0, img_remaining_y, target_width, img_remaining_y + chunk_h))
-                        canvas.paste(crop, (0, canvas_y))
-                        crop.close()
-                        canvas_y += chunk_h
-                        img_remaining_y += chunk_h
-
-                    if canvas_y >= page_height:
-                        flush_canvas(canvas_y)
-
-                img.close()
-                gc.collect()
-
-            if canvas_y > 0:
-                flush_canvas(canvas_y)
-            else:
-                canvas.close()
-
-            if not saved_pages:
-                return None
-
-            first_page = saved_pages[0]
-            rest_pages = saved_pages[1:]
-
-            # ─── PREMIUM FIX: 48 MB Safe Limit (Avoids infinite compression loops) ───
-            max_size_bytes = 48 * 1024 * 1024  
-            current_quality = q
-
-            first_page.save(
-                pdf_path, "PDF",
-                resolution=150.0,
-                save_all=True,
-                append_images=rest_pages,
-                quality=current_quality,
-                optimize=True
-            )
-
-            while pdf_path.stat().st_size > max_size_bytes and current_quality > 35:
-                current_quality -= 10
-                logger.info(f"PDF over size limit, retrying at quality={current_quality}")
+                    first_page = self.apply_watermark(first_page, watermark)
+                
                 first_page.save(
                     pdf_path, "PDF",
                     resolution=150.0,
                     save_all=True,
-                    append_images=rest_pages,
-                    quality=current_quality,
+                    append_images=page_generator(),
+                    quality=q,
                     optimize=True
                 )
+            # ────────────────────────────────────────────────────────
 
-            # ─── PREMIUM FIX: Aggressive RAM Clearing to prevent crashes ───
-            for p in saved_pages:
-                p.close()
-            saved_pages.clear()
             gc.collect()
 
             if password:

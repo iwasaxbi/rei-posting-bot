@@ -331,7 +331,8 @@ def state_filter(_, __, message):
 
 waiting_chapter_filter = filters.create(state_filter)
 
-@Client.on_message(filters.private & filters.text & waiting_chapter_filter)
+# PREMIUM FIX: Added group=1 to prevent clash with UI Text Catcher
+@Client.on_message(filters.private & filters.text & waiting_chapter_filter, group=1)
 async def chapter_input_handler(client, message):
     if not await check_share_gate(message.from_user.id):
         await _send_lock_message(client, message.from_user.id)
@@ -456,11 +457,6 @@ async def chapter_input_handler(client, message):
                         caption=f"<b>{info.get('title')}</b>\nChapter {chapter.get('chapter')} [{fmt.upper()}]"
                     )
 
-            # Explicit cleanup after every chapter - the temp dir (images) is
-            # already gone via the `with` block above; this also drops the
-            # PDF page objects and forces a GC pass so a 20+ chapter range
-            # download can't accumulate memory across iterations the way the
-            # earlier OOM crash did.
             output_file = None
             done += 1
             gc.collect()
@@ -545,8 +541,6 @@ async def dl_all_cb(client, callback_query):
         parse_mode=enums.ParseMode.HTML
     )
 
-    # Sorted oldest-first so PDFs always arrive in reading order, regardless
-    # of what order the source API returned them in.
     ordered_chapters = sorted(all_chapters, key=lambda c: float(c.get('chapter', 0)))
 
     done = 0
