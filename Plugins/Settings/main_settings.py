@@ -339,3 +339,50 @@ async def edit_pic_step1(client, callback_query):
         )
     except Exception as e:
         await callback_query.answer("Error initiating photo edit")
+
+
+        # ==========================================
+# ◈ MESSAGE HANDLERS (FSM CATCHERS)
+# ==========================================
+
+@Client.on_message(filters.private & filters.text & ~filters.command(["start", "help", "cancel"]))
+async def capture_ui_text(client, message):
+    user_id = message.from_user.id
+    from Plugins.helper import user_states
+    state_entry = user_states.get(user_id)
+    if not isinstance(state_entry, dict):
+        return
+    
+    # Fail-Safe for Photo State
+    if state_entry.get("state", "").startswith("waiting_photo_"):
+        await message.reply_text("❗ <i>Please send a PHOTO, not text. Or send /cancel to abort.</i>", parse_mode=enums.ParseMode.HTML)
+        return
+        
+    if state_entry.get("state", "").startswith("waiting_ui_"):
+        state = state_entry["state"]
+        key = state.replace("waiting_ui_", "")
+        new_text = message.text
+        await Seishiro.set_ui_text(f"ui_{key}", new_text)
+        del user_states[user_id]
+        await message.reply_text("◈ <i>Text updated successfully.</i>", parse_mode=enums.ParseMode.HTML)
+
+
+@Client.on_message(filters.private & filters.photo & ~filters.command(["start", "help", "cancel"]))
+async def capture_ui_photo(client, message):
+    user_id = message.from_user.id
+    from Plugins.helper import user_states
+    state_entry = user_states.get(user_id)
+    if not isinstance(state_entry, dict):
+        return
+        
+    if state_entry.get("state", "").startswith("waiting_photo_"):
+        state = state_entry["state"]
+        key = state.replace("waiting_photo_", "")
+        
+        # Catching the photo file_id
+        file_id = message.photo.file_id
+        
+        await Seishiro.set_ui_photo(key, file_id)
+        del user_states[user_id]
+        
+        await message.reply_text("◈ <i>Photo updated successfully.</i>", parse_mode=enums.ParseMode.HTML)
