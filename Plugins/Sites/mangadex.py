@@ -267,7 +267,9 @@ class MangaDexAPI:
                 return []
 
             query_lower = query.strip().lower()
-            results = []
+            english_results = []
+            other_results = []
+
             for manga in data['data']:
                 attrs = manga['attributes']
                 title_obj = attrs.get('title', {})
@@ -282,10 +284,6 @@ class MangaDexAPI:
                 if not is_relevant:
                     continue
 
-                # Cover was missing here before - search_manga returned only
-                # {id, title}, so inline_search_handler's m.get('cover_url')
-                # was always None for MangaDex results, forcing the "No Cover"
-                # dummy fallback. Same extraction logic as get_manga_info().
                 cover_url = None
                 for rel in manga.get('relationships', []):
                     if rel['type'] == 'cover_art':
@@ -294,8 +292,19 @@ class MangaDexAPI:
                             cover_url = f"https://uploads.mangadex.org/covers/{manga['id']}/{cover_file}.256.jpg"
                         break
 
-                results.append({'id': manga['id'], 'title': title, 'cover_url': cover_url})
-            return results
+                entry = {'id': manga['id'], 'title': title, 'cover_url': cover_url}
+
+                # Prefer mangas with actual English-translated chapters (real
+                # uploads, not just an English title). If none of the
+                # relevant results have English chapters, fall back to
+                # showing the others rather than returning nothing.
+                available_langs = attrs.get('availableTranslatedLanguages', [])
+                if 'en' in available_langs:
+                    english_results.append(entry)
+                else:
+                    other_results.append(entry)
+
+            return english_results if english_results else other_results
         except Exception as e:
             logger.error(f"Failed to search manga: {e}")
             return []
@@ -307,8 +316,8 @@ class MangaDexAPI:
         Returns:
           - list[dict]  -> chapters (possibly empty list = genuinely no chapters)
           - None        -> the fetch itself failed (network/API error), NOT the
-                            same as "no chapters" - caller must show an error,
-                            not "no chapters found".
+                           same as "no chapters" - caller must show an error,
+                           not "no chapters found".
 
         Language handling: MangaDex often has zero English-translated chapters
         for a manga even though chapters exist in other languages (a known,
