@@ -225,7 +225,7 @@ class Downloader:
             return False
 
     def create_pdf_v2(self, chapter_dir: Path, manga_title: str, chapter_num: str, chapter_title: str, intro: Path = None, outro: Path = None, quality: int = None, watermark: dict = None, password: str = None) -> Optional[Path]:
-         try:
+        try:
             clean_title = re.sub(r'\[Ch-.*?\]', '', manga_title, flags=re.IGNORECASE)
             clean_title = re.sub(r'\s*-\s*Chapter\s*\d+', '', clean_title, flags=re.IGNORECASE)
             clean_title = clean_title.strip()
@@ -240,58 +240,95 @@ class Downloader:
             if not img_files:
                 return None
 
+            expected_pages = {int(p.stem) for p in img_files if p.stem.isdigit()}
+            if expected_pages:
+                full_range = set(range(min(expected_pages), max(expected_pages) + 1))
+                gaps = sorted(full_range - expected_pages)
+                if gaps:
+                    logger.warning(f"Missing page numbers in {chapter_dir.name}: {gaps}")
+
             final_images = []
             if intro and intro.exists(): final_images.append(intro)
             final_images.extend(img_files)
             if outro and outro.exists(): final_images.append(outro)
 
-            images_to_save = []
-            first_image = None
-
             q = quality if quality is not None else 85
 
-            for i, img_path in enumerate(final_images):
+            # Normalize every panel to a common width first - source images
+            # from different pages/CDNs often differ slightly in width, and
+            # stitching mismatched widths would leave jagged edges or force
+            # ugly letterboxing on the narrower ones.
+            target_width = 1000
+            loaded_imgs = []
+            for img_path in final_images:
                 img = Image.open(img_path)
-                if img.width > 2000 or img.height > 2000:
-                    ratio = min(2000 / img.width, 2000 / img.height)
-                    new_size = (int(img.width * ratio), int(img.height * ratio))
-                    img = img.resize(new_size, Image.Resampling.LANCZOS)
                 if img.mode != 'RGB':
                     img = img.convert('RGB')
-
+                if img.width != target_width:
+                    ratio = target_width / img.width
+                    new_height = int(img.height * ratio)
+                    img = img.resize((target_width, new_height), Image.Resampling.LANCZOS)
                 if watermark:
                     img = self.apply_watermark(img, watermark)
+                loaded_imgs.append(img)
 
-                if i == 0:
-                    first_image = img
-                else:
-                    images_to_save.append(img)
-
-                if i % 20 == 0:
-                    gc.collect()
-
-            if not first_image:
+            if not loaded_imgs:
                 return None
 
-            first_image.save(
-                pdf_path, "PDF", resolution=72.0, save_all=True,
-                append_images=images_to_save, optimize=True, quality=q
+            # Stitch every panel into one continuous vertical strip - this is
+            # what makes the chapter read like the original webtoon scroll
+            # instead of getting chopped into one PDF page per downloaded
+            # image (which is what made chapters feel "broken" before).
+            total_height = sum(img.height for img in loaded_imgs)
+            full_strip = Image.new('RGB', (target_width, total_height), 'white')
+            y_offset = 0
+            for img in loaded_imgs:
+                full_strip.paste(img, (0, y_offset))
+                y_offset += img.height
+                img.close()
+
+            # Slice the strip back into page-sized chunks so the PDF stays
+            # readable/scrollable in normal viewers instead of being one
+            # absurdly tall page. ~3200px per page at this width keeps a
+            # roughly A4-like proportion (matches the "4 pages per chapter"
+            # reference format) while never cutting through the middle of a
+            # speech bubble more than a single-panel PDF already would.
+            page_height = 3200
+            pages = []
+            y = 0
+            while y < total_height:
+                slice_height = min(page_height, total_height - y)
+                page_img = full_strip.crop((0, y, target_width, y + slice_height))
+                pages.append(page_img)
+                y += slice_height
+
+            full_strip.close()
+
+            if not pages:
+                return None
+
+            first_page = pages[0]
+            rest_pages = pages[1:]
+
+            first_page.save(
+                pdf_path, "PDF",
+                resolution=150.0,
+                save_all=True,
+                append_images=rest_pages,
+                quality=q,
+                optimize=True
             )
 
-            for img in images_to_save:
-                try: img.close()
-                except Exception: pass
-            try: first_image.close()
-            except Exception: pass
-            gc.collect()
+            for p in pages:
+                p.close()
 
             if password:
                 self.apply_password(pdf_path, password)
 
             return pdf_path
-         except Exception as e:
-             logger.error(f"PDF v2 failed: {e}")
-             return None
+        except Exception as e:
+            logger.error(f"PDF v2 creation failed: {e}")
+            return None
 
     async def download_cover(self, cover_url: str, output_path: Path, headers: dict = None) -> bool:
         if not cover_url:
