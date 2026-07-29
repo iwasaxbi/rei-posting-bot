@@ -10,7 +10,7 @@ from PIL import Image
 from pathlib import Path
 from pyrogram import Client, filters, enums
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message
-from Bot import Config
+from config import Config
 from Plugins.helper import admin  # Integrated with your helper admin auth filter
 
 logger = logging.getLogger(__name__)
