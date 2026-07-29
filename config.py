@@ -42,3 +42,4 @@ class Config:
     ]
 
     DEFAULT_FILENAME_FORMAT = "{manga_name} [Ch-{chapter}]"
+    FILE_STORE_BOT_USERNAME = "AxbiFlixBot"

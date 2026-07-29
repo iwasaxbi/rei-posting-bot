@@ -419,7 +419,7 @@ class MangaDexBot:
                 FILE_STORE_BOT = getattr(self.Config, 'FILE_STORE_BOT_USERNAME', 'Tera_FileStore_Bot')
                 
                 # Format URL string so File Store bot recognizes the specific dump message_id
-                deep_link = f"https://t.me/{AxbiFlixBot}?start=msg_{message_id}"
+                deep_link = f"https://t.me/{FILE_STORE_BOT}?start=msg_{message_id}"
 
                 import html
                 clean_title = html.escape(manga_title)
