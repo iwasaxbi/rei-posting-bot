@@ -28,6 +28,7 @@ from Plugins.Sites.mangakakalot import MangakakalotAPI
 from Plugins.Sites.allmanga import AllMangaAPI
 from Plugins.uploading import PyrogramHandler
 from Plugins.commands_menu import setup_bot_commands
+from Plugins.Post_Maker import create_manga_collage  # 🌟 PREMIUM COLLAGE IMPORTER
 from database.database import *
 
 logging.basicConfig(
@@ -156,10 +157,10 @@ class MangaDexBot:
                 logger.error(f"DB check failed → fallback: {e}")
         return chapter_id in self.state["uploaded_chapters"]
 
-    async def mark_chapter_uploaded(self, chapter_id: str, manga_id: str, manga_title: str, chapter_num: str, file_id: str = None):
+    async def mark_chapter_uploaded(self, chapter_id: str, manga_id: str, manga_title: str, chapter_num: str, file_id: str = None, message_id: int = None):
         if self.Config.USE_DATABASE:
             try:
-                await self.db_master.manga_store_data(chapter_id, manga_id, manga_title, chapter_num, file_id)
+                await self.db_master.manga_store_data(chapter_id, manga_id, manga_title, chapter_num, file_id, message_id)
             except Exception as e:
                 logger.error(f"DB store failed → fallback: {e}")
         if chapter_id not in self.state["uploaded_chapters"]:
@@ -179,7 +180,7 @@ class MangaDexBot:
         except Exception as e:
             logger.error(f"Cleanup failed: {e}")
 
-    def _safe_cleanup(self, chapter_dir, file_path, thumb_path):
+    def _safe_cleanup(self, chapter_dir, file_path, thumb_path, collage_path=None):
         try:
             if chapter_dir and chapter_dir.exists():
                 shutil.rmtree(chapter_dir, ignore_errors=True)
@@ -187,6 +188,8 @@ class MangaDexBot:
                 file_path.unlink(missing_ok=True)
             if thumb_path and thumb_path.exists():
                 thumb_path.unlink(missing_ok=True)
+            if collage_path and collage_path.exists():
+                collage_path.unlink(missing_ok=True)
         except Exception as e:
             logger.error(f"Safe cleanup failed: {e}")
 
@@ -207,6 +210,7 @@ class MangaDexBot:
         chapter_dir = None
         file_path = None
         thumb_path = None
+        collage_path = None  # 🌟 NEW: Track Collage for Cleanup
 
         try:
             manga_id = chapter['manga_id']
@@ -259,10 +263,7 @@ class MangaDexBot:
 
             api_instance = self.get_api_instance(source)
             images = []
-            # MangaDex's get_chapter_images() needs the chapter UUID (chapter_id),
-            # not the full mangadex.org URL - passing the URL was causing
-            # /at-home/server/<url> requests to 404. Other scrapers (webcentral,
-            # mangaforest, etc.) still get the URL they expect.
+            
             images_arg = chapter_id if isinstance(api_instance, MangaDexAPI) else chapter_url
             if hasattr(api_instance, '__aenter__'):
                 async with api_instance as api:
@@ -284,6 +285,20 @@ class MangaDexBot:
 
                 if not await downloader.download_images(images, chapter_dir, dl_progress, headers=source_headers):
                     return False
+
+                # 🌟 THE PREMIUM HD COLLAGE MAKER INTEGRATION 🌟
+                try:
+                    img_files = sorted(chapter_dir.glob("*.jpg"))
+                    if img_files:
+                        logger.info("Generating Premium HD Collage Banner...")
+                        c_path = chapter_dir.parent / f"collage_{chapter_num}.jpg"
+                        # We pass the first 4 images to make the side-by-side collage
+                        success = await create_manga_collage([str(p) for p in img_files[:4]], str(c_path))
+                        if success:
+                            collage_path = c_path
+                            logger.info("HD Collage Generated Successfully!")
+                except Exception as e:
+                    logger.error(f"Error generating collage: {e}")
 
                 cover_path = chapter_dir.parent / "cover.jpg" if cover_url else None
                 if cover_url:
@@ -387,19 +402,24 @@ class MangaDexBot:
                 async def ul_progress(curr, tot):
                      await progress_hook(curr, tot, "Uploading")
                 
-                file_id = await self.telegram.upload_chapter(file_path, storage_caption, thumb_path, ul_progress)
+                upload_result = await self.telegram.upload_chapter(file_path, storage_caption, thumb_path, ul_progress)
                 self.telegram.channel_id = original_cid 
                 
-                if not file_id:
+                if not upload_result:
                     logger.error("Failed to upload to storage")
                     return False
 
-                try:
-                    bot_username = self.telegram.app.me.username if self.telegram.app.me else "Bot"
-                except:
-                    bot_username = "Bot"
+                # Extracting database bridge info
+                file_id = upload_result["file_id"]
+                message_id = upload_result["message_id"]
 
-                deep_link = f"https://t.me/{bot_username}?start=dl_{chapter_id}"
+                # 🌟 THE FINAL EXECUTION: FILE STORE LINK & COLLAGE BANNER 🌟
+                
+                # Replace 'Tera_FileStore_Bot' with your actual File Store Bot username!
+                FILE_STORE_BOT = getattr(self.Config, 'FILE_STORE_BOT_USERNAME', 'Tera_FileStore_Bot')
+                
+                # Format URL string so File Store bot recognizes the specific dump message_id
+                deep_link = f"https://t.me/{AxbiFlixBot}?start=msg_{message_id}"
 
                 import html
                 clean_title = html.escape(manga_title)
@@ -419,7 +439,12 @@ class MangaDexBot:
                     f"@seishiro_atanime"
                 )
 
-                post_photo = str(thumb_path) if thumb_path else None
+                # Prioritize HD Collage for the Main Channel Post
+                if collage_path and collage_path.exists():
+                    post_photo = str(collage_path)
+                else:
+                    post_photo = str(thumb_path) if thumb_path else None
+                    
                 channel_link = "https://t.me/about_zani/195"
 
                 success = False
@@ -447,13 +472,13 @@ class MangaDexBot:
                                             channel_link=channel_link
                                       )
                                   except Exception as e:
-                                       logger.warning(f"Failed to post to Auto Channel {cid}: {e}")
+                                        logger.warning(f"Failed to post to Auto Channel {cid}: {e}")
                 except Exception as e:
                      logger.error(f"Auto Update broadcast error: {e}")
 
                 if not success and not self.upload_channel_id:
                     logger.info("No Main Update Channel set, but Dump upload successful.")
-                    await self.mark_chapter_uploaded(chapter_id, manga_id, manga_title, chapter_num, file_id)
+                    await self.mark_chapter_uploaded(chapter_id, manga_id, manga_title, chapter_num, file_id, message_id)
                     await self.save_state()
                     return True
                 
@@ -461,7 +486,7 @@ class MangaDexBot:
                     return False
 
                 logger.info("Chapter posted successfully!")
-                await self.mark_chapter_uploaded(chapter_id, manga_id, manga_title, chapter_num, file_id)
+                await self.mark_chapter_uploaded(chapter_id, manga_id, manga_title, chapter_num, file_id, message_id)
                 await self.save_state()
                 await self.telegram.send_notification(f"Posted: {manga_title} - Ch {chapter_num}")
                 return True
@@ -472,7 +497,7 @@ class MangaDexBot:
         finally:
             await self.db_master.clear_upload_state()
             try:
-                await asyncio.to_thread(self._safe_cleanup, chapter_dir, file_path, thumb_path)
+                await asyncio.to_thread(self._safe_cleanup, chapter_dir, file_path, thumb_path, collage_path)
             except Exception as e:
                 logger.error(f"Final cleanup error: {e}")
 

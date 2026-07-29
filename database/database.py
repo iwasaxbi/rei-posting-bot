@@ -460,14 +460,6 @@ class Master:
         except Exception as e:
             return False
 
-    async def delete_watermark(self, user_id: int = None) -> bool:
-        try:
-            target_id = int(user_id) if user_id else "watermark"
-            result = await self.database['watermark_config'].delete_one({"_id": target_id})
-            return result.deleted_count > 0
-        except Exception as e:
-            return False
-
     # ==========================================
     # ◈ REMAINING GLOBAL METHODS
     # ==========================================
@@ -505,7 +497,8 @@ class Master:
         except Exception as e:
             return False
 
-    async def manga_store_data(self, chapter_id: str, manga_id: str, manga_title: str, chapter_number: str, file_id: str = None) -> bool:
+    # PREMIUM FIX: Added message_id parameter to bridge with File Store
+    async def manga_store_data(self, chapter_id: str, manga_id: str, manga_title: str, chapter_number: str, file_id: str = None, message_id: int = None) -> bool:
         try:
             chapter_data = {
                 "_id": chapter_id,
@@ -513,6 +506,7 @@ class Master:
                 "manga_title": manga_title,
                 "chapter_number": chapter_number,
                 "file_id": file_id,
+                "message_id": message_id,
                 "uploaded_at": datetime.utcnow()
             }
             await self.manga_chapters.update_one(
@@ -535,6 +529,14 @@ class Master:
         try:
             chapter = await self.manga_chapters.find_one({"_id": chapter_id})
             return chapter.get("file_id") if chapter else None
+        except Exception as e:
+            return None
+
+    # Helper function for File Store bot to retrieve message_id
+    async def get_chapter_message_id(self, chapter_id: str) -> Optional[int]:
+        try:
+            chapter = await self.manga_chapters.find_one({"_id": chapter_id})
+            return chapter.get("message_id") if chapter else None
         except Exception as e:
             return None
 

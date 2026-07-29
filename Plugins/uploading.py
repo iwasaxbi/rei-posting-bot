@@ -94,7 +94,13 @@ class PyrogramHandler:
             return None
 
         logger.info("Upload successful")
-        return msg.document.file_id
+        
+        # PREMIUM FIX: Dictionary return kar rahe hain jisme File Store ka link banane ke liye 'message_id' hai
+        return {
+            "file_id": msg.document.file_id,
+            "message_id": msg.id,
+            "chat_id": msg.chat.id
+        }
 
     async def send_post(self, chat_id: int, caption: str, photo_path: Optional[str] = None, button_url: str = None, channel_link: str = None) -> bool:
         buttons = []
