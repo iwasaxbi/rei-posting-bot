@@ -408,11 +408,11 @@ class MangaDexBot:
                     
                     if self.upload_channel_id:
                          await self.telegram.send_post(
-                            chat_id=self.upload_channel_id,
-                            caption=caption,
-                            photo_path=post_photo,
-                            button_url=f"https://t.me/REI_Bot_Username?start=manga_{manga_id}",
-                            channel_link="https://t.me/your_update_channel"
+                             chat_id=self.upload_channel_id,
+                             caption=caption,
+                             photo_path=post_photo,
+                             button_url=f"https://t.me/REI_Bot_Username?start=manga_{manga_id}",
+                             channel_link="https://t.me/your_update_channel"
                         )
                 else:
                     success = True
@@ -460,8 +460,8 @@ class MangaDexBot:
                 if match: manga_id = match.group(1)
             elif "hentai20" in link_lower:
                 source = "hentai20"
-                match = re.search(r"/manga/([^/]+)", manga_link)
-                if match: manga_id = match.group(1)
+                # Smart Extractor: Picks the last part of the URL directly
+                manga_id = manga_link.rstrip('/').split('/')[-1]
             elif "mangaforest" in link_lower:
                 source = "mangaforest"
                 match = re.search(r"/manga/([^/]+)", manga_link)
