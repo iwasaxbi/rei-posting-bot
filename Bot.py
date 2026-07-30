@@ -8,6 +8,7 @@ import asyncio
 import shutil
 import logging
 import gc
+import re
 from pathlib import Path
 from datetime import datetime
 
@@ -15,6 +16,7 @@ if sys.platform.startswith('win'):
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 from pyrogram import enums, idle
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 import aiofiles
 from aiohttp import web
 from Plugins.web_server import web_server
@@ -28,7 +30,7 @@ from Plugins.Sites.mangakakalot import MangakakalotAPI
 from Plugins.Sites.allmanga import AllMangaAPI
 from Plugins.uploading import PyrogramHandler
 from Plugins.commands_menu import setup_bot_commands
-from Plugins.Post_Maker import create_manga_collage  # 🌟 PREMIUM COLLAGE IMPORTER
+from Plugins.Post_Maker import create_manga_collage, encode_payload  # 🌟 COLLAGE & PAYLOAD ENCODER
 from database.database import *
 
 logging.basicConfig(
@@ -210,7 +212,7 @@ class MangaDexBot:
         chapter_dir = None
         file_path = None
         thumb_path = None
-        collage_path = None  # 🌟 NEW: Track Collage for Cleanup
+        collage_path = None
 
         try:
             manga_id = chapter['manga_id']
@@ -286,13 +288,12 @@ class MangaDexBot:
                 if not await downloader.download_images(images, chapter_dir, dl_progress, headers=source_headers):
                     return False
 
-                # 🌟 THE PREMIUM HD COLLAGE MAKER INTEGRATION 🌟
+                # 🌟 HD COLLAGE MAKER INTEGRATION 🌟
                 try:
                     img_files = sorted(chapter_dir.glob("*.jpg"))
                     if img_files:
                         logger.info("Generating Premium HD Collage Banner...")
                         c_path = chapter_dir.parent / f"collage_{chapter_num}.jpg"
-                        # We pass the first 4 images to make the side-by-side collage
                         success = await create_manga_collage([str(p) for p in img_files[:4]], str(c_path))
                         if success:
                             collage_path = c_path
@@ -413,12 +414,7 @@ class MangaDexBot:
                 file_id = upload_result["file_id"]
                 message_id = upload_result["message_id"]
 
-                # 🌟 THE FINAL EXECUTION: FILE STORE LINK & COLLAGE BANNER 🌟
-                
-                # Replace 'Tera_FileStore_Bot' with your actual File Store Bot username!
                 FILE_STORE_BOT = getattr(self.Config, 'FILE_STORE_BOT_USERNAME', 'Tera_FileStore_Bot')
-                
-                # Format URL string so File Store bot recognizes the specific dump message_id
                 deep_link = f"https://t.me/{FILE_STORE_BOT}?start=msg_{message_id}"
 
                 import html
@@ -439,7 +435,6 @@ class MangaDexBot:
                     f"@seishiro_atanime"
                 )
 
-                # Prioritize HD Collage for the Main Channel Post
                 if collage_path and collage_path.exists():
                     post_photo = str(collage_path)
                 else:
@@ -512,25 +507,77 @@ class MangaDexBot:
             
         self.processing = True
         try:
-            manga_link = item.get("manga_link")
+            manga_link = item.get("manga_link", "")
             banner_file_id = item.get("banner_file_id")
             doc_id = item.get("_id")
             
             logger.info(f"\n{'='*60}\nProcessing from Queue: {manga_link}\n{'='*60}")
             await self.resolve_dynamic_config()
 
-            # 1. API Fetching Logic Yahan Aayega
-            # (Bot link se API fetch karega, saare chapters layega, PDF banayega)
-            # 2. Master Link Generation Yahan Aayega
-            # (Saari PDF ek single FileStore link me combine hongi)
-            # 3. Post Uploading Yahan Hogi
-            # (Banner Image + Auto-Caption + Master Link)
+            # 1. Extract Manga ID (Supports mangadex.org/title/uuid)
+            match = re.search(r"/title/([a-f0-9\-]+)", manga_link)
+            if not match:
+                logger.error("❌ Invalid MangaDex link format in Queue!")
+                await self.db_master.remove_from_queue(doc_id)
+                return False
+                
+            manga_id = match.group(1)
             
-            # TODO: Humara agla step is logic ko likhna hai MangaDex API ke sath.
+            # 2. API Auto-Fetch (Title, Synopsis, Genres)
+            source = await self.db_master.get_config('manga_source', 'mangadex')
+            api_instance = self.get_api_instance(source)
             
-            logger.info("Successfully posted from Queue!")
+            if hasattr(api_instance, '__aenter__'):
+                async with api_instance as api:
+                    info = await api.get_manga_info(manga_id)
+            else:
+                info = await api_instance.get_manga_info(manga_id)
+                
+            if not info:
+                logger.error("❌ Could not fetch Manga Info from API!")
+                return False
+
+            title = info.get('title', 'Unknown Title')
+            # Synopsis ko thoda chota karenge taaki Telegram post limit cross na ho
+            synopsis = info.get('description', '')[:350] + "..." 
+            genres = ", ".join(info.get('genres', []))
+            status = info.get('status', 'Ongoing')
+
+            # 3. Premium UI Decoration (Your Theme)
+            caption = (
+                f"<blockquote><b>✦ {title} ✦</b></blockquote>\n\n"
+                f"<blockquote><b>◈ Genres:</b> <i>{genres}</i>\n"
+                f"<b>◈ Status:</b> <i>{status}</i>\n\n"
+                f"<b>◈ Synopsis:</b> <i>{synopsis}</i></blockquote>\n\n"
+                f"<blockquote>✦ ›› <b>READ ALL CHAPTERS BELOW</b> 👇 ❞</blockquote>"
+            )
+
+            # 4. Master Link Generation (The FileStore Magic)
+            me = await self.telegram.app.get_me()
+            bot_username = me.username
             
-            # Upload hone ke baad item ko Queue se uda do
+            # Shortlink logic for unique payload
+            encoded_id = encode_payload(manga_id) 
+            master_link = f"https://t.me/{bot_username}?start=manga_{encoded_id}"
+
+            keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton("📥 DOWNLOAD / READ CHAPTERS", url=master_link)]
+            ])
+
+            # 5. Post to Target Channel
+            if self.upload_channel_id:
+                await self.telegram.app.send_photo(
+                    chat_id=self.upload_channel_id,
+                    photo=banner_file_id,
+                    caption=caption,
+                    reply_markup=keyboard,
+                    parse_mode=enums.ParseMode.HTML
+                )
+                logger.info(f"✅ Successfully posted {title} to Main Channel!")
+            else:
+                logger.warning("⚠️ No Upload Channel set in database!")
+
+            # Safely remove from queue after posting
             await self.db_master.remove_from_queue(doc_id)
             return True
 
