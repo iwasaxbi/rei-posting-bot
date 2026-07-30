@@ -4,6 +4,8 @@
 
 import logging
 import random
+import base64
+import asyncio
 from pyrogram import Client, filters, enums
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from database.database import Seishiro
@@ -172,72 +174,118 @@ async def start_msg(client, message):
 
         if len(message.command) > 1:
             payload = message.command[1]
+
+            # ◈ 1. SINGLE CHAPTER DOWNLOAD (Legacy Fallback) ◈
             if payload.startswith("dl_"):
                 chapter_id = payload.replace("dl_", "")
-
                 file_id = await Seishiro.get_chapter_file(chapter_id)
                 if file_id:
-                     try:
+                    try:
                         await message.reply_document(file_id)
-                     except Exception as e:
+                    except Exception as e:
                         logger.error(f"Failed sending structural file {file_id}: {e}")
                         await message.reply("◆ error sending file. it might have been deleted.")
                 else:
-                     await message.reply("◆ file not found or deleted from db.")
+                    await message.reply("◆ file not found or deleted from db.")
+                return
+
+            # ◈ 2. THE MASTER LINK BATCH SENDER (New FileStore Magic) ◈
             elif payload.startswith("manga_"):
-                from Plugins.search import get_api_class
-
-                parts = payload.split("_", 2)
-                if len(parts) < 3:
-                    await message.reply("◆ invalid link.")
-                    return
-                _, source, manga_id = parts
-
-                api_class = get_api_class(source)
-                if not api_class:
-                    await message.reply(f"◆ source \"{source}\" unavailable.")
-                    return
-
-                status = await message.reply("◈ fetching manga details...")
-                try:
-                    async with api_class(Config) as api:
-                        info = await api.get_manga_info(manga_id)
-                    if not info:
-                        await status.edit_text("◆ manga not found, it may have been removed.")
+                param = payload.replace("manga_", "")
+                
+                # Check if it's the OLD deep-link format (manga_mangadex_id)
+                if "_" in param:
+                    from Plugins.search import get_api_class
+                    parts = payload.split("_", 2)
+                    if len(parts) < 3:
+                        await message.reply("◆ invalid link.")
                         return
-                except Exception as e:
-                    logger.error(f"Deep-link fetch failed: {e}")
-                    await status.edit_text(
-                        "◆ could not load this manga.\n\n<blockquote>try searching again.</blockquote>",
-                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◈ Search", switch_inline_query_current_chat="")]]),
-                        parse_mode=enums.ParseMode.HTML
-                    )
+                    _, source, manga_id = parts
+                    api_class = get_api_class(source)
+                    if not api_class:
+                        await message.reply(f"◆ source \"{source}\" unavailable.")
+                        return
+
+                    status = await message.reply("◈ fetching manga details...")
+                    try:
+                        async with api_class(Config) as api:
+                            info = await api.get_manga_info(manga_id)
+                        if not info:
+                            await status.edit_text("◆ manga not found, it may have been removed.")
+                            return
+                    except Exception as e:
+                        logger.error(f"Deep-link fetch failed: {e}")
+                        await status.edit_text(
+                            "◆ could not load this manga.\n\n<blockquote>try searching again.</blockquote>",
+                            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◈ Search", switch_inline_query_current_chat="")]]),
+                            parse_mode=enums.ParseMode.HTML
+                        )
+                        return
+
+                    title = info.get('title', 'Unknown')
+                    cover = info.get('cover_url') or "https://dummyimage.com/150x200/2b2b2b/ffffff.jpg&text=No+Cover"
+                    buttons = InlineKeyboardMarkup([
+                        [InlineKeyboardButton("◈ Open", callback_data=f"dlstart_{source}_{manga_id}")],
+                        [InlineKeyboardButton("⌂ Home", callback_data="start_menu"), InlineKeyboardButton("⬡ Close", callback_data="stats_close")]
+                    ])
+                    try:
+                        await status.delete()
+                        await message.reply_photo(
+                            photo=cover,
+                            caption=f"<b>{title}</b>\n<blockquote>◈ Source: {source}</blockquote>",
+                            reply_markup=buttons,
+                            parse_mode=enums.ParseMode.HTML
+                        )
+                    except Exception:
+                        await message.reply_text(
+                            f"<b>{title}</b>\n<blockquote>◈ Source: {source}</blockquote>",
+                            reply_markup=buttons,
+                            parse_mode=enums.ParseMode.HTML
+                        )
                     return
-
-                title = info.get('title', 'Unknown')
-                cover = info.get('cover_url') or "https://dummyimage.com/150x200/2b2b2b/ffffff.jpg&text=No+Cover"
-
-                buttons = InlineKeyboardMarkup([
-                    [InlineKeyboardButton("◈ Open", callback_data=f"dlstart_{source}_{manga_id}")],
-                    [InlineKeyboardButton("⌂ Home", callback_data="start_menu"), InlineKeyboardButton("⬡ Close", callback_data="stats_close")]
-                ])
-
-                try:
-                    await status.delete()
-                    await message.reply_photo(
-                        photo=cover,
-                        caption=f"<b>{title}</b>\n<blockquote>◈ Source: {source}</blockquote>",
-                        reply_markup=buttons,
-                        parse_mode=enums.ParseMode.HTML
-                    )
-                except Exception as e:
-                    logger.error(f"Deep-link card failed: {e}")
-                    await message.reply_text(
-                        f"<b>{title}</b>\n<blockquote>◈ Source: {source}</blockquote>",
-                        reply_markup=buttons,
-                        parse_mode=enums.ParseMode.HTML
-                    )
-            return
+                
+                # ─── THE NEW MASTER LINK (ALL-IN-ONE BATCH SENDER) ───
+                else:
+                    # Decoder for the payload created in Bot.py
+                    def decode_payload(string):
+                        padding = 4 - (len(string) % 4)
+                        if padding != 4: string += "=" * padding
+                        try:
+                            return base64.urlsafe_b64decode(string).decode("utf-8")
+                        except:
+                            return string
+                            
+                    manga_id = decode_payload(param)
+                    status = await message.reply("◈ <i>Accessing Vault...</i>", parse_mode=enums.ParseMode.HTML)
+                    
+                    # Fetch all uploaded chapters for this manga from our DB
+                    chapters = await Seishiro.get_uploaded_chapters(manga_id=manga_id, limit=300)
+                    
+                    if not chapters:
+                        await status.edit_text("❌ <b>Files Not Found.</b> They might have been removed from the server.", parse_mode=enums.ParseMode.HTML)
+                        return
+                        
+                    await status.edit_text(f"✅ Found <b>{len(chapters)}</b> chapters! Sending them now...", parse_mode=enums.ParseMode.HTML)
+                    
+                    # Sort chapters ascending so they read Chapter 1, 2, 3...
+                    try:
+                        chapters = sorted(chapters, key=lambda x: float(x.get('chapter_number', 0)))
+                    except:
+                        pass
+                        
+                    success_count = 0
+                    for ch in chapters:
+                        file_id = ch.get("file_id")
+                        if file_id:
+                            try:
+                                await message.reply_document(file_id)
+                                success_count += 1
+                                await asyncio.sleep(0.4) # FloodWait prevention buffer
+                            except Exception as e:
+                                logger.error(f"Failed sending file: {e}")
+                                
+                    await status.edit_text(f"🎉 <b>Batch Complete!</b>\n\n<blockquote>✦ Sent <b>{success_count}</b> chapters successfully. Enjoy reading ❞</blockquote>", parse_mode=enums.ParseMode.HTML)
+                    return
 
         try:
             if await Seishiro.is_user_banned(message.from_user.id):
