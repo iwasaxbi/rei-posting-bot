@@ -392,3 +392,76 @@ async def capture_ui_photo(client, message):
         await Seishiro.set_ui_photo(key, file_id)
         del user_states[user_id]
         await message.reply_text("◈ <i>Photo updated successfully.</i>", parse_mode=enums.ParseMode.HTML)
+
+# ==========================================
+# ◈ THE "DROP & GO" QUEUE MANAGER
+# ==========================================
+
+@Client.on_callback_query(filters.regex("^batch_upload_start$"))
+async def batch_upload_start_cb(client, callback_query):
+    user_id = callback_query.from_user.id
+    from Plugins.helper import user_states
+    
+    # Bot ko "Listening Mode" me daal diya
+    user_states[user_id] = {"state": "waiting_batch_upload"}
+    
+    text = (
+        "<blockquote><b>✦ ›› DROP & GO MODE : ON 🟢</b></blockquote>\n\n"
+        "<blockquote>Apni ek-ek karke Banner Images bhejna shuru karo. "
+        "Har image ke <b>Caption</b> me sirf MangaDex ka Link hona chahiye.\n\n"
+        "<i>(Note: Album/Media-Group me mat bhejna, ek-ek karke bhejna)</i></blockquote>"
+    )
+    
+    buttons = [[InlineKeyboardButton("🛑 Exit Setup", callback_data="admin_panel_2")]]
+    await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))
+
+
+@Client.on_message(filters.private & filters.photo & ~filters.command(["start", "help", "cancel"]))
+async def catch_batch_upload(client, message):
+    user_id = message.from_user.id
+    from Plugins.helper import user_states
+    
+    state_entry = user_states.get(user_id)
+    if not isinstance(state_entry, dict) or state_entry.get("state") != "waiting_batch_upload":
+        return # Agar mode on nahi hai, toh kuch mat karo
+        
+    caption = message.caption
+    if not caption or "mangadex.org" not in caption.lower():
+        await message.reply_text("❌ <b>Error:</b> Image ke caption me valid MangaDex link nahi mila! Try again.", parse_mode=enums.ParseMode.HTML)
+        return
+
+    # Image ki best quality (file_id) aur link nikalna
+    file_id = message.photo.file_id
+    manga_link = caption.strip()
+    
+    # Tijori (Database) me save karna
+    success = await Seishiro.add_to_queue(manga_link, file_id)
+    
+    if success:
+        # Rapid fire message
+        await message.reply_text(f"✅ <b>Added to Queue!</b>\n🔗 Link: {manga_link}\n\n<i>Send next image or /cancel to exit.</i>", parse_mode=enums.ParseMode.HTML)
+    else:
+        await message.reply_text("❌ <b>Database Error:</b> Queue me save nahi ho paya.", parse_mode=enums.ParseMode.HTML)
+
+
+@Client.on_callback_query(filters.regex("^manage_queue$"))
+async def manage_queue_cb(client, callback_query):
+    count = await Seishiro.get_queue_count()
+    
+    text = (
+        f"<blockquote><b>🗂️ QUEUE MANAGER</b></blockquote>\n\n"
+        f"<blockquote>Currently <b>{count}</b> posts are waiting in the background queue.</blockquote>"
+    )
+    
+    buttons = [
+        [InlineKeyboardButton("☢️ FLUSH QUEUE (Kill All)", callback_data="flush_queue")],
+        [InlineKeyboardButton("« Back", callback_data="admin_panel_2")]
+    ]
+    await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))
+
+
+@Client.on_callback_query(filters.regex("^flush_queue$"))
+async def flush_queue_cb(client, callback_query):
+    await Seishiro.clear_queue()
+    await callback_query.answer("✅ Queue completely flushed!", show_alert=True)
+    await manage_queue_cb(client, callback_query)
