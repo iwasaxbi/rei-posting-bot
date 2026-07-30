@@ -507,16 +507,33 @@ class MangaDexBot:
                 logger.error("Could not fetch Manga Info from API!")
                 return False
 
+            # ◈ DYNAMIC CAPTION ENGINE (Fix for Missing Synopsis/Genres)
             title = info.get('title', 'Unknown Title')
-            synopsis = info.get('description', '')[:350] + "..." 
-            genres = ", ".join(info.get('genres', []))
+            
+            raw_synopsis = info.get('description', '').strip()
+            synopsis = (raw_synopsis[:350] + "...") if len(raw_synopsis) > 350 else (raw_synopsis or "No synopsis available for this manga.")
+            
+            raw_genres = info.get('genres', [])
+            genres = ", ".join(raw_genres) if raw_genres else "Uncategorized"
             status = info.get('status', 'Ongoing')
 
-            # 2. THE MISSING MAGIC: DOWNLOADING CHAPTERS
+            # 2. THE SMART SEQUENTIAL VAULTING (Fix for Reverse Counting)
             if chapters_list:
-                logger.info(f"◈ Found {len(chapters_list)} chapters. Starting batch vaulting...")
+                logger.info(f"◈ Found {len(chapters_list)} chapters. Sorting mathematically...")
+                
+                # Best Approach: Sort by true mathematical chapter number
+                def sort_key(ch):
+                    try:
+                        # Extracts numbers even from strings like "Chapter 1.5" or "02"
+                        nums = re.findall(r'\d+\.?\d*', str(ch.get('chapter', '0')))
+                        return float(nums[0]) if nums else 0.0
+                    except:
+                        return 0.0
+                        
+                # Ensure Ascending Order (Chapter 1, then 2, then 3...)
+                chapters_list = sorted(chapters_list, key=sort_key)
+                
                 for ch in chapters_list:
-                    # Formatting chapter object for process_chapter
                     ch['manga_id'] = manga_id
                     ch['manga_title'] = title
                     if 'id' not in ch:
@@ -524,13 +541,12 @@ class MangaDexBot:
                         
                     is_up = await self.is_chapter_uploaded(ch['id'])
                     if not is_up:
-                        # batch_mode=True skips main channel banner, saves only to dump DB
                         await self.process_chapter(ch, batch_mode=True)
-                        await asyncio.sleep(2)
+                        await asyncio.sleep(2.5) # FloodWait Safety Buffer
             else:
                 logger.warning("◈ No chapters found to vault!")
 
-            # 3. Premium UI Decoration
+            # 3. PREMIUM UI DECORATION
             caption = (
                 f"╭─〔 <b>{title}</b> 〕─╮\n"
                 f"╰───────────────╯\n\n"
