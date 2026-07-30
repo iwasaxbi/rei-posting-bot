@@ -30,7 +30,7 @@ from Plugins.Sites.mangakakalot import MangakakalotAPI
 from Plugins.Sites.allmanga import AllMangaAPI
 from Plugins.uploading import PyrogramHandler
 from Plugins.commands_menu import setup_bot_commands
-from Plugins.Post_Maker import create_manga_collage, encode_payload  # 🌟 COLLAGE & PAYLOAD ENCODER
+from Plugins.Post_Maker import create_manga_collage, encode_payload
 from database.database import *
 
 logging.basicConfig(
@@ -91,13 +91,13 @@ class MangaDexBot:
         try:
             dump_channel = await self.db_master.get_config("dump_channel")
             if dump_channel:
-                 logger.info(f"Using DB Dump Channel: {dump_channel}")
-                 self.dump_channel_id = int(dump_channel)
+                logger.info(f"Using DB Dump Channel: {dump_channel}")
+                self.dump_channel_id = int(dump_channel)
             else:
-                 logger.warning("No Dump Channel set. PDF will go to Update Channel if possible.")
-                 self.dump_channel_id = self.upload_channel_id
+                logger.warning("No Dump Channel set. PDF will go to Update Channel if possible.")
+                self.dump_channel_id = self.upload_channel_id
         except Exception as e:
-             logger.error(f"Dump Channel load error: {e}")
+            logger.error(f"Dump Channel load error: {e}")
 
         try:
             db_format = await self.db_master.get_format()
@@ -200,13 +200,13 @@ class MangaDexBot:
         if s_low == "webcentral":
             return WebCentralAPI(self.Config)
         elif s_low == "mangaforest":
-             return MangaForestAPI(self.Config)
+            return MangaForestAPI(self.Config)
         elif s_low == "mangakakalot":
-             return MangakakalotAPI(self.Config)
+            return MangakakalotAPI(self.Config)
         elif s_low == "allmanga":
-             return AllMangaAPI(self.Config)
+            return AllMangaAPI(self.Config)
         else:
-             return MangaDexAPI(self.Config)
+            return MangaDexAPI(self.Config)
 
     async def process_chapter(self, chapter: dict) -> bool:
         chapter_dir = None
@@ -249,11 +249,11 @@ class MangaDexBot:
                 api_instance = self.get_api_instance(source)
                 try:
                     if hasattr(api_instance, '__aenter__'):
-                         async with api_instance as api:
-                             info = await api.get_manga_info(manga_id)
+                        async with api_instance as api:
+                            info = await api.get_manga_info(manga_id)
                     else:
-                         info = await api_instance.get_manga_info(manga_id)
-                         
+                        info = await api_instance.get_manga_info(manga_id)
+                        
                     if info:
                         self.manga_cache[manga_id] = info
                         await self.save_cache()
@@ -288,7 +288,6 @@ class MangaDexBot:
                 if not await downloader.download_images(images, chapter_dir, dl_progress, headers=source_headers):
                     return False
 
-                # 🌟 HD COLLAGE MAKER INTEGRATION 🌟
                 try:
                     img_files = sorted(chapter_dir.glob("*.jpg"))
                     if img_files:
@@ -326,10 +325,10 @@ class MangaDexBot:
                 if banner_2_id:
                     outro_path = chapter_dir.parent / "outro_banner.jpg"
                     try:
-                         await self.telegram.app.download_media(banner_2_id, file_name=str(outro_path))
+                        await self.telegram.app.download_media(banner_2_id, file_name=str(outro_path))
                     except Exception as e:
-                         logger.error(f"Failed to download outro banner: {e}")
-                         outro_path = None
+                        logger.error(f"Failed to download outro banner: {e}")
+                        outro_path = None
                 
                 watermark = await self.db_master.get_watermark()
 
@@ -382,26 +381,26 @@ class MangaDexBot:
                     try:
                         await self.telegram.send_sticker(self.upload_channel_id, channel_sticker)
                     except Exception as e:
-                         logger.error(f"Failed to send Channel Sticker: {e}")
+                        logger.error(f"Failed to send Channel Sticker: {e}")
 
                 if update_sticker:
                     try:
-                         await self.telegram.send_sticker(self.upload_channel_id, update_sticker)
+                        await self.telegram.send_sticker(self.upload_channel_id, update_sticker)
                     except Exception as e:
-                         logger.error(f"Failed to send Update Sticker: {e}")
+                        logger.error(f"Failed to send Update Sticker: {e}")
 
                 storage_caption = f"{final_name}\n{manga_title} - Ch {chapter_num}"
                 target_dump = self.dump_channel_id if self.dump_channel_id else self.upload_channel_id
                 
                 if not target_dump:
-                     logger.error("No Dump or Upload Channel configured for file storage!")
-                     return False
+                    logger.error("No Dump or Upload Channel configured for file storage!")
+                    return False
                      
                 original_cid = self.telegram.channel_id
                 self.telegram.channel_id = target_dump
 
                 async def ul_progress(curr, tot):
-                     await progress_hook(curr, tot, "Uploading")
+                    await progress_hook(curr, tot, "Uploading")
                 
                 upload_result = await self.telegram.upload_chapter(file_path, storage_caption, thumb_path, ul_progress)
                 self.telegram.channel_id = original_cid 
@@ -410,7 +409,6 @@ class MangaDexBot:
                     logger.error("Failed to upload to storage")
                     return False
 
-                # Extracting database bridge info
                 file_id = upload_result["file_id"]
                 message_id = upload_result["message_id"]
 
@@ -444,7 +442,7 @@ class MangaDexBot:
 
                 success = False
                 if self.upload_channel_id:
-                     success = await self.telegram.send_post(
+                    success = await self.telegram.send_post(
                         chat_id=self.upload_channel_id,
                         caption=caption,
                         photo_path=post_photo,
@@ -453,23 +451,23 @@ class MangaDexBot:
                     )
                 
                 try:
-                     auto_channels = await self.db_master.get_auto_update_channels() 
-                     if auto_channels:
-                         for ch in auto_channels:
-                             cid = ch.get('id')
-                             if cid and cid != self.upload_channel_id:
-                                  try:
-                                      await self.telegram.send_post(
-                                            chat_id=cid,
-                                            caption=caption,
-                                            photo_path=post_photo,
-                                            button_url=deep_link,
-                                            channel_link=channel_link
-                                      )
-                                  except Exception as e:
-                                        logger.warning(f"Failed to post to Auto Channel {cid}: {e}")
+                    auto_channels = await self.db_master.get_auto_update_channels() 
+                    if auto_channels:
+                        for ch in auto_channels:
+                            cid = ch.get('id')
+                            if cid and cid != self.upload_channel_id:
+                                try:
+                                    await self.telegram.send_post(
+                                        chat_id=cid,
+                                        caption=caption,
+                                        photo_path=post_photo,
+                                        button_url=deep_link,
+                                        channel_link=channel_link
+                                    )
+                                except Exception as e:
+                                    logger.warning(f"Failed to post to Auto Channel {cid}: {e}")
                 except Exception as e:
-                     logger.error(f"Auto Update broadcast error: {e}")
+                    logger.error(f"Auto Update broadcast error: {e}")
 
                 if not success and not self.upload_channel_id:
                     logger.info("No Main Update Channel set, but Dump upload successful.")
@@ -514,17 +512,27 @@ class MangaDexBot:
             logger.info(f"\n{'='*60}\nProcessing from Queue: {manga_link}\n{'='*60}")
             await self.resolve_dynamic_config()
 
-            # 1. Extract Manga ID (Supports mangadex.org/title/uuid)
-            match = re.search(r"/title/([a-f0-9\-]+)", manga_link)
-            if not match:
-                logger.error("❌ Invalid MangaDex link format in Queue!")
+            # 1. Parse Link for ANY Supported Source
+            link_lower = manga_link.lower()
+            source = "mangadex" # default
+            manga_id = None
+
+            if "mangadex" in link_lower: 
+                source = "mangadex"
+                match = re.search(r"/title/([a-f0-9\-]+)", manga_link)
+                if match: manga_id = match.group(1)
+            elif "hentai20" in link_lower:
+                source = "hentai20"
+                match = re.search(r"/manga/([^/]+)", manga_link)
+                if match: manga_id = match.group(1)
+            # You can add regex for other sources here based on their URL structures
+
+            if not manga_id:
+                logger.error("Invalid URL format in Queue!")
                 await self.db_master.remove_from_queue(doc_id)
                 return False
-                
-            manga_id = match.group(1)
             
             # 2. API Auto-Fetch (Title, Synopsis, Genres)
-            source = await self.db_master.get_config('manga_source', 'mangadex')
             api_instance = self.get_api_instance(source)
             
             if hasattr(api_instance, '__aenter__'):
@@ -535,33 +543,32 @@ class MangaDexBot:
                 
             if not info:
                 logger.error("❌ Could not fetch Manga Info from API!")
+                await self.db_master.remove_from_queue(doc_id)
                 return False
 
             title = info.get('title', 'Unknown Title')
-            # Synopsis ko thoda chota karenge taaki Telegram post limit cross na ho
             synopsis = info.get('description', '')[:350] + "..." 
             genres = ", ".join(info.get('genres', []))
             status = info.get('status', 'Ongoing')
 
-            # 3. Premium UI Decoration (Your Theme)
+            # 3. Premium UI Decoration (No Emojis)
             caption = (
-                f"<blockquote><b>✦ {title} ✦</b></blockquote>\n\n"
-                f"<blockquote><b>◈ Genres:</b> <i>{genres}</i>\n"
-                f"<b>◈ Status:</b> <i>{status}</i>\n\n"
-                f"<b>◈ Synopsis:</b> <i>{synopsis}</i></blockquote>\n\n"
-                f"<blockquote>✦ ›› <b>READ ALL CHAPTERS BELOW</b> 👇 ❞</blockquote>"
+                f"╭─〔 <b>{title}</b> 〕─╮\n"
+                f"╰───────────────╯\n\n"
+                f"<blockquote>◈ <b>Genres:</b> <i>{genres}</i>\n"
+                f"◈ <b>Status:</b> <i>{status}</i>\n\n"
+                f"◈ <b>Synopsis:</b> <i>{synopsis}</i></blockquote>\n\n"
+                f"<blockquote>✦ ›› <b>READ ALL CHAPTERS BELOW ❞</b></blockquote>"
             )
 
-            # 4. Master Link Generation (The FileStore Magic)
+            # 4. Master Link Generation
             me = await self.telegram.app.get_me()
             bot_username = me.username
-            
-            # Shortlink logic for unique payload
             encoded_id = encode_payload(manga_id) 
             master_link = f"https://t.me/{bot_username}?start=manga_{encoded_id}"
 
             keyboard = InlineKeyboardMarkup([
-                [InlineKeyboardButton("📥 DOWNLOAD / READ CHAPTERS", url=master_link)]
+                [InlineKeyboardButton("◈ Read Chapters", url=master_link)]
             ])
 
             # 5. Post to Target Channel
@@ -596,7 +603,6 @@ class MangaDexBot:
                 is_on = await self.db_master.get_monitoring_status()
                 
                 if is_on:
-                    # Queue se next item uthao
                     next_item = await self.db_master.get_next_in_queue()
                     
                     if next_item:
@@ -607,7 +613,6 @@ class MangaDexBot:
                 else:
                     logger.info("Smart Auto-Post is OFF...")
                 
-                # Check interval (Settings me jo set kiya hai, e.g., 60 mins)
                 interval = await self.db_master.get_check_interval()
                 if not interval: interval = 300
                 
