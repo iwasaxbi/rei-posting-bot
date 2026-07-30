@@ -268,7 +268,8 @@ class MangaDexBot:
             api_instance = self.get_api_instance(source)
             images = []
             
-            images_arg = chapter_id if isinstance(api_instance, MangaDexAPI) else chapter_url
+            # ◈ SMART FIX: Hentai20 needs chapter_id (slug), not the full URL ◈
+            images_arg = chapter_id if isinstance(api_instance, (MangaDexAPI, Hentai20API)) else chapter_url
             if hasattr(api_instance, '__aenter__'):
                 async with api_instance as api:
                     images = await api.get_chapter_images(images_arg)
