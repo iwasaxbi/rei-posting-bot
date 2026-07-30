@@ -460,8 +460,14 @@ class MangaDexBot:
                 if match: manga_id = match.group(1)
             elif "hentai20" in link_lower:
                 source = "hentai20"
-                # Smart Extractor: Picks the last part of the URL directly
-                manga_id = manga_link.rstrip('/').split('/')[-1]
+                raw_id = manga_link.rstrip('/').split('/')[-1]
+                
+                # ◈ SMART EXTRACTOR ◈
+                # Agar user ne Chapter link bheja hai, toh asli Manga ID extract karo
+                if "-chapter-" in raw_id:
+                    manga_id = raw_id.split("-chapter-")[0]
+                else:
+                    manga_id = raw_id
             elif "mangaforest" in link_lower:
                 source = "mangaforest"
                 match = re.search(r"/manga/([^/]+)", manga_link)
