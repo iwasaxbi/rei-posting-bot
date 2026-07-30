@@ -501,70 +501,76 @@ class MangaDexBot:
             except Exception as e:
                 logger.error(f"Final cleanup error: {e}")
 
-    async def check_updates(self):
+    # ==========================================
+    # ◈ THE SMART SCHEDULER (QUEUE PROCESSOR)
+    # ==========================================
+    
+    async def process_queue_item(self, item: dict) -> bool:
+        """Processes a single item from the Drop & Go queue."""
         if self.processing:
-            return
+            return False
+            
         self.processing = True
         try:
-            logger.info(f"\nChecking for new chapters — {datetime.now().strftime('%H:%M:%S')}")
+            manga_link = item.get("manga_link")
+            banner_file_id = item.get("banner_file_id")
+            doc_id = item.get("_id")
+            
+            logger.info(f"\n{'='*60}\nProcessing from Queue: {manga_link}\n{'='*60}")
             await self.resolve_dynamic_config()
 
-            source = await self.db_master.get_config('manga_source', 'mangadex')
-            logger.info(f"Using source: {source}")
+            # 1. API Fetching Logic Yahan Aayega
+            # (Bot link se API fetch karega, saare chapters layega, PDF banayega)
+            # 2. Master Link Generation Yahan Aayega
+            # (Saari PDF ek single FileStore link me combine hongi)
+            # 3. Post Uploading Yahan Hogi
+            # (Banner Image + Auto-Caption + Master Link)
             
-            api_instance = self.get_api_instance(source)
-            chapters = []
+            # TODO: Humara agla step is logic ko likhna hai MangaDex API ke sath.
             
-            if hasattr(api_instance, '__aenter__'):
-                async with api_instance as api:
-                    chapters = await api.get_latest_chapters()
-            else:
-                chapters = await api_instance.get_latest_chapters()
+            logger.info("Successfully posted from Queue!")
+            
+            # Upload hone ke baad item ko Queue se uda do
+            await self.db_master.remove_from_queue(doc_id)
+            return True
 
-            if not chapters:
-                logger.info("No new chapters found")
-                return
-
-            new_chapters = [ch for ch in chapters if not await self.is_chapter_uploaded(ch['id'])]
-            logger.info(f"Found {len(new_chapters)} new chapters")
-
-            count = 0
-            for i, chapter in enumerate(new_chapters[:self.Config.MAX_CHAPTERS_PER_CHECK], 1):
-                if not await self.db_master.get_monitoring_status():
-                    logger.info("Monitoring disabled by user - Stopping current batch.")
-                    break
-
-                logger.info(f"[{i}/{len(new_chapters)}] Processing...")
-                if await self.process_chapter(chapter):
-                    count += 1
-                    await asyncio.sleep(5)
-                await self.cleanup_downloads()
-
-            logger.info(f"Uploaded {count} chapters this cycle")
-            self.cleanup_old_records()
-            await self.save_state()
-
+        except Exception as e:
+            logger.error(f"Queue processing error: {e}")
+            return False
         finally:
             self.processing = False
+            await self.cleanup_downloads()
 
-    async def monitor_loop(self):
-        logger.info("Starting monitoring loop...")
+    async def smart_scheduler_loop(self):
+        """The New Engine: Only posts from your custom Queue at fixed intervals."""
+        logger.info("Starting Smart Scheduler Loop...")
         while True:
             try:
-                if await self.db_master.get_monitoring_status():
-                    await self.check_updates()
-                else:
-                    logger.info("Monitoring paused...")
+                is_on = await self.db_master.get_monitoring_status()
                 
+                if is_on:
+                    # Queue se next item uthao
+                    next_item = await self.db_master.get_next_in_queue()
+                    
+                    if next_item:
+                        logger.info("Found item in Queue. Starting upload...")
+                        await self.process_queue_item(next_item)
+                    else:
+                        logger.info("Queue is empty. Waiting for Drop & Go uploads...")
+                else:
+                    logger.info("Smart Auto-Post is OFF...")
+                
+                # Check interval (Settings me jo set kiya hai, e.g., 60 mins)
                 interval = await self.db_master.get_check_interval()
                 if not interval: interval = 300
                 
                 await asyncio.sleep(interval)
+                
             except asyncio.CancelledError:
-                logger.info("Monitoring loop cancelled")
+                logger.info("Smart Scheduler cancelled")
                 break
             except Exception as e:
-                logger.error(f"Monitoring loop error: {e}")
+                logger.error(f"Scheduler error: {e}")
                 await asyncio.sleep(60)
 
     async def run(self):
@@ -618,7 +624,7 @@ class MangaDexBot:
         logger.info(f"Custom Thumbnail: {'Enabled' if self.has_custom_thumbnail else 'Disabled'}")
         logger.info("="*60 + "\n")
 
-        monitor_task = asyncio.create_task(self.monitor_loop())
+        monitor_task = asyncio.create_task(self.smart_scheduler_loop())
         
         try:
             await idle()

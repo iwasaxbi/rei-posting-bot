@@ -177,6 +177,9 @@ async def admin_panel_1(client, callback_query):
     except Exception as e:
         await callback_query.answer("Error opening admin page 1")
 
+# ==========================================
+# ◈ ADMIN PANEL (Page 2 - The Smart Engine)
+# ==========================================
 @Client.on_callback_query(filters.regex("^admin_panel_2$"))
 async def admin_panel_2(client, callback_query):
     try:
@@ -184,15 +187,25 @@ async def admin_panel_2(client, callback_query):
         if user_id != Config.USER_ID and not await Seishiro.is_admin(user_id):
             return
 
+        # Fetching current status for the toggle
+        loop_status = "ON" if await Seishiro.get_monitoring_status() else "OFF"
+
         buttons = [
-            [InlineKeyboardButton(f"❑ Auto-Post Loop: {'ON' if await Seishiro.get_monitoring_status() else 'OFF'}", callback_data="toggle_monitor")],
-            [InlineKeyboardButton("⚙ View Progress", callback_data="view_progress"), InlineKeyboardButton("⚙ Set Interval", callback_data="set_interval_btn")],
-            [InlineKeyboardButton("⚙ Scraper Source", callback_data="set_source_from_settings"), InlineKeyboardButton("⚔ Manage Admins", callback_data="admin_menu_btn")],
+            # 1. Master Switch for the New Smart Scheduler
+            [InlineKeyboardButton(f"❑ Smart Auto-Post: {loop_status}", callback_data="toggle_monitor")],
+            
+            # 2. The New "Drop & Go" Features
+            [InlineKeyboardButton("📥 Add to Queue", callback_data="batch_upload_start"), InlineKeyboardButton("🗂️ Manage Queue", callback_data="manage_queue")],
+            
+            # 3. Existing Safe Settings
+            [InlineKeyboardButton("⚙ Set Interval", callback_data="set_interval_btn"), InlineKeyboardButton("⚙ Scraper Source", callback_data="set_source_from_settings")],
             [InlineKeyboardButton("❑ Zip Files", callback_data="set_compress_btn"), InlineKeyboardButton("⚔ ZIP Password", callback_data="set_password_btn")],
+            
+            # 4. Navigation
             [InlineKeyboardButton("« Back", callback_data="admin_panel_1"), InlineKeyboardButton("⌂ Home", callback_data="start_menu")]
         ]
         
-        text = "<blockquote><b>👑 Admin Panel (Page 2/2)</b></blockquote>\n\n<blockquote>Configure automation, sources, and backend control engines.</blockquote>"
+        text = "<blockquote><b>👑 Admin Panel (Page 2/2)</b></blockquote>\n\n<blockquote>Configure smart scheduling, batch uploads, and backend engines.</blockquote>"
         pic = await _get_menu_photo("settings_p2")
         await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons), pic_url=pic)
     except Exception as e:
@@ -302,8 +315,8 @@ async def edit_pic_step1(client, callback_query):
     try:
         key = callback_query.matches[0].group(1)
         prompt = (
-            f"╭─〔 <b>ᴇᴅɪᴛ ᴘʜᴏᴛᴏs ✦</b> 〕─╮\n╰───────────────╯\n\n"
-            f"<blockquote>✦ ›› ᴘʟᴇᴀsᴇ sᴇɴᴅ ᴀ ɴᴇᴡ ᴘʜᴏᴛᴏ ꜰᴏʀ {key.replace('_', ' ').upper()}... ❞</blockquote>\n"
+            f"╭─〔 <b>ᴇᴅɪᴛ ᴘʜᴏᴛᴏs ✦</b> 〕─╮\n╰─────────────── me╯\n\n"
+            f"<blockquote>✦ ›› ᴘʟᴇᴀsᴇ sᴇɴᴅ ᴀ ɴᴇᴡ ᴘʜᴏᴛᴏ ꜰᴏʀ {key.replace('_', ' ').upper()}... ❞───────────────╯\n\n"
             f"<blockquote>Use the button below to cancel.</blockquote>"
         )
         user_id = callback_query.from_user.id

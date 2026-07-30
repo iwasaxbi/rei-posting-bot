@@ -1,8 +1,3 @@
-# CantarellaBots
-# Don't Remove Credit
-# Telegram Channel @CantarellaBots
-# Support group @rexbotschat
-
 import motor.motor_asyncio
 import logging
 from datetime import datetime, date, timedelta
@@ -32,6 +27,7 @@ class Master:
         self.interval_time = self.database['interval_time']
         self.manga_cache = self.database['manga_cache']
         self.temp_cache = self.database['temp_cache']
+        self.post_queue = self.database['post_queue'] # 🌟 NAYI TIJORI (QUEUE)
         self.col = self.user_data
 
         self.ADMINS = []
@@ -731,5 +727,54 @@ class Master:
             return True
         except Exception as e:
             return False
+
+    # ==========================================
+    # ◈ DROP & GO QUEUE SYSTEM (Smart Scheduler)
+    # ==========================================
+
+    async def add_to_queue(self, manga_link: str, banner_file_id: str) -> bool:
+        """Saves the MangaDex link and uploaded Banner Image to the Queue."""
+        try:
+            await self.post_queue.insert_one({
+                "manga_link": manga_link,
+                "banner_file_id": banner_file_id,
+                "added_at": datetime.utcnow()
+            })
+            return True
+        except Exception as e:
+            logging.error(f"Queue insert error: {e}")
+            return False
+
+    async def get_next_in_queue(self) -> Optional[dict]:
+        """Fetches the oldest post waiting in the queue."""
+        try:
+            # Sort by added_at (1) means oldest first (First In, First Out)
+            doc = await self.post_queue.find_one({}, sort=[("added_at", 1)])
+            return doc
+        except Exception as e:
+            return None
+
+    async def remove_from_queue(self, doc_id) -> bool:
+        """Removes the post from queue after successful upload."""
+        try:
+            res = await self.post_queue.delete_one({"_id": doc_id})
+            return res.deleted_count > 0
+        except Exception:
+            return False
+
+    async def clear_queue(self) -> bool:
+        """The Kill Switch: Deletes everything in the queue."""
+        try:
+            await self.post_queue.delete_many({})
+            return True
+        except Exception:
+            return False
+
+    async def get_queue_count(self) -> int:
+        """Returns the number of posts waiting in the queue."""
+        try:
+            return await self.post_queue.count_documents({})
+        except Exception:
+            return 0
 
 Seishiro = Master(Config.DB_URL, Config.DB_NAME)
