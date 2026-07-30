@@ -415,8 +415,8 @@ async def batch_upload_start_cb(client, callback_query):
     buttons = [[InlineKeyboardButton("🛑 Exit Setup", callback_data="admin_panel_2")]]
     await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))
 
-
-@Client.on_message(filters.private & filters.photo & ~filters.command(["start", "help", "cancel"]))
+# 🛠️ THE SURGICAL FIX: Added group=1 so it isn't blocked by other photo handlers
+@Client.on_message(filters.private & filters.photo & ~filters.command(["start", "help", "cancel"]), group=1)
 async def catch_batch_upload(client, message):
     user_id = message.from_user.id
     from Plugins.helper import user_states
