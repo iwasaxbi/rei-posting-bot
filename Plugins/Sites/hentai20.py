@@ -40,18 +40,20 @@ class Hentai20API:
             cards = soup.find_all("div", class_="bsx")
             for card in cards:
                 a_tag = card.find("a", href=True)
-                img_tag = card.find("img", src=True)
+                img_tag = card.find("img")
                 
                 if a_tag:
                     href = a_tag["href"]
                     title = a_tag.get("title") or (card.find("div", class_="tt").text.strip() if card.find("div", class_="tt") else "Unknown")
-                    
                     manga_id = href.rstrip("/").split("/")[-1]
-                    cover_url = img_tag["src"] if img_tag else ""
                     
-                    # ◈ HD IMAGE FIX: Strip dimension parameters
-                    if cover_url:
-                        cover_url = re.sub(r'-\d+x\d+(?=\.[a-zA-Z]+$)', '', cover_url)
+                    cover_url = ""
+                    if img_tag:
+                        # ◈ ZERO GUESSING HD EXTRACTION: Read WP's native high-res tags
+                        if img_tag.has_attr("srcset") and img_tag["srcset"]:
+                            cover_url = img_tag["srcset"].split(",")[-1].strip().split(" ")[0]
+                        else:
+                            cover_url = img_tag.get("data-src") or img_tag.get("src", "")
                     
                     results.append({
                         "id": manga_id,
@@ -79,12 +81,15 @@ class Hentai20API:
             title = title_tag.text.strip() if title_tag else manga_id.replace("-", " ").title()
             
             thumb_div = soup.find("div", class_="thumb")
-            cover_img = thumb_div.find("img", src=True) if thumb_div else None
-            cover_url = cover_img["src"] if cover_img else ""
+            cover_img = thumb_div.find("img") if thumb_div else None
+            cover_url = ""
             
-            # ◈ HD IMAGE FIX: Strip dimension parameters
-            if cover_url:
-                cover_url = re.sub(r'-\d+x\d+(?=\.[a-zA-Z]+$)', '', cover_url)
+            if cover_img:
+                # ◈ ZERO GUESSING HD EXTRACTION
+                if cover_img.has_attr("srcset") and cover_img["srcset"]:
+                    cover_url = cover_img["srcset"].split(",")[-1].strip().split(" ")[0]
+                else:
+                    cover_url = cover_img.get("data-src") or cover_img.get("src", "")
             
             status = "Unknown"
             info_table = soup.find("table", class_="infotable")
