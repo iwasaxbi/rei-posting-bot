@@ -28,7 +28,6 @@ class Hentai20API:
             url = f"{self.base_url}/"
             params = {"s": query}
             
-            # Using standard safe aiohttp session architecture
             async with self.session.get(url, params=params, timeout=20.0) as response:
                 if response.status != 200:
                     logger.error(f"Hentai20 Search returned status: {response.status}")
@@ -49,6 +48,10 @@ class Hentai20API:
                     
                     manga_id = href.rstrip("/").split("/")[-1]
                     cover_url = img_tag["src"] if img_tag else ""
+                    
+                    # ◈ HD IMAGE FIX: Strip dimension parameters
+                    if cover_url:
+                        cover_url = re.sub(r'-\d+x\d+(?=\.[a-zA-Z]+$)', '', cover_url)
                     
                     results.append({
                         "id": manga_id,
@@ -79,6 +82,10 @@ class Hentai20API:
             cover_img = thumb_div.find("img", src=True) if thumb_div else None
             cover_url = cover_img["src"] if cover_img else ""
             
+            # ◈ HD IMAGE FIX: Strip dimension parameters
+            if cover_url:
+                cover_url = re.sub(r'-\d+x\d+(?=\.[a-zA-Z]+$)', '', cover_url)
+            
             status = "Unknown"
             info_table = soup.find("table", class_="infotable")
             if info_table:
@@ -88,7 +95,7 @@ class Hentai20API:
                         status = tds[1].text.strip()
                         break
 
-            # ◈ NEW SMART EXTRACTORS (GENRES & SYNOPSIS) ◈
+            # ◈ SMART EXTRACTORS (GENRES & SYNOPSIS)
             genres = []
             mgen_div = soup.find("span", class_="mgen")
             if mgen_div:
@@ -106,8 +113,8 @@ class Hentai20API:
                 "title": title,
                 "cover_url": cover_url,
                 "status": status,
-                "genres": genres,          # Now passing genres to Bot.py
-                "description": description # Now passing synopsis to Bot.py
+                "genres": genres,
+                "description": description
             }
         except Exception as e:
             logger.error(f"Hentai20 Details operational exception: {e}", exc_info=True)
