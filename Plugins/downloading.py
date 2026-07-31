@@ -7,6 +7,7 @@ from typing import List, Optional
 from PIL import Image, ImageDraw, ImageFont, ImageColor
 import zipfile
 import re
+import io
 import pypdf
 
 from curl_cffi.requests import AsyncSession
@@ -83,7 +84,8 @@ class Downloader:
 
     async def download_images(self, urls: List[str], output_dir: Path, progress_callback=None, headers: dict = None) -> bool:
         output_dir.mkdir(parents=True, exist_ok=True)
-        batch_size = 10
+        # ◈ SMART FIX: Reduced batch size to 5 to prevent aiohttp memory flooding
+        batch_size = 5
         successful = 0
 
         for i in range(0, len(urls), batch_size):
@@ -131,13 +133,20 @@ class Downloader:
                          try:
                              with Image.open(img_path) as img:
                                  if img.mode != 'RGB': img = img.convert('RGB')
-                                 with cbz.open(f"{idx:04d}.jpg", "w") as zf:
-                                     img.save(zf, "JPEG", quality=quality, optimize=True)
+                                 # ◈ SMART FIX: Process strictly in BytesIO to avoid keeping raw image in memory
+                                 img_byte_arr = io.BytesIO()
+                                 img.save(img_byte_arr, "JPEG", quality=quality, optimize=True)
+                                 cbz.writestr(f"{idx:04d}.jpg", img_byte_arr.getvalue())
+                                 
+                                 img_byte_arr.close()
+                                 del img_byte_arr
                          except Exception as e:
                              logger.error(f"CBZ item write failed: {e}")
                              cbz.write(img_path, arcname=f"{idx:04d}.jpg")
                     else:
                         cbz.write(img_path, arcname=f"{idx:04d}.jpg")
+                    
+                    gc.collect()
 
             return cbz_path
         except Exception as e:
@@ -200,6 +209,7 @@ class Downloader:
             return img
 
     def apply_password(self, pdf_path: Path, password: str) -> bool:
+        # Legacy fallback - password is now applied directly during PDF streaming
         if not password: return True
         try:
             reader = pypdf.PdfReader(pdf_path)
@@ -222,8 +232,10 @@ class Downloader:
             return False
 
     def create_pdf_v2(self, chapter_dir: Path, manga_title: str, chapter_num: str, chapter_title: str, intro: Path = None, outro: Path = None, quality: int = None, watermark: dict = None, password: str = None) -> Optional[Path]:
+        writer = pypdf.PdfWriter()
+        temp_files = []
+        
         try:
-            # PREMIUM FIX: Prevent DecompressionBombError for massive Manhwa pages
             Image.MAX_IMAGE_PIXELS = None
             
             clean_title = re.sub(r'\[Ch-.*?\]', '', manga_title, flags=re.IGNORECASE)
@@ -250,52 +262,62 @@ class Downloader:
 
             q = quality if quality is not None else 75
 
-            # ─── PREMIUM SPEED FIX: HYPER-FAST CROPPING GENERATOR ───
-            # NO RESIZING. NO CANVAS. NO DISK MERGING. 
-            # Direct RAM to PDF streaming.
-            def fast_page_generator():
-                for img_path in final_images:
-                    with Image.open(img_path) as img:
-                        if img.mode != 'RGB':
-                            img = img.convert('RGB')
-                        
-                        if watermark:
-                            img = self.apply_watermark(img, watermark)
+            # ◈ THE DISK-STREAMING ENGINE (Zero RAM Spikes) ◈
+            for idx, img_path in enumerate(final_images):
+                with Image.open(img_path) as img:
+                    if img.mode != 'RGB':
+                        img = img.convert('RGB')
+                    
+                    if watermark:
+                        img = self.apply_watermark(img, watermark)
 
-                        # Fast Slice: Manhwa pages can be massive. PDF limit is 14400.
-                        # Cropping is 100x faster than resizing.
-                        max_h = 3000
-                        if img.height > max_h:
-                            for i in range(0, img.height, max_h):
-                                box = (0, i, img.width, min(i + max_h, img.height))
-                                yield img.crop(box)
-                        else:
-                            yield img.copy()
+                    max_h = 3000
+                    if img.height > max_h:
+                        for piece_idx, i in enumerate(range(0, img.height, max_h)):
+                            box = (0, i, img.width, min(i + max_h, img.height))
+                            piece = img.crop(box)
+                            t_pdf = chapter_dir.parent / f"t_{idx}_{piece_idx}.pdf"
+                            piece.save(t_pdf, "PDF", resolution=150.0, quality=q, optimize=True)
+                            writer.append(str(t_pdf))
+                            temp_files.append(t_pdf)
+                            piece.close()
+                            del piece
+                    else:
+                        t_pdf = chapter_dir.parent / f"t_{idx}.pdf"
+                        img.save(t_pdf, "PDF", resolution=150.0, quality=q, optimize=True)
+                        writer.append(str(t_pdf))
+                        temp_files.append(t_pdf)
+                
+                # Immediately flush RAM after saving the temp file to disk
+                gc.collect()
 
-            page_gen = fast_page_generator()
-            
-            try:
-                first_page = next(page_gen)
-                first_page.save(
-                    pdf_path, "PDF",
-                    resolution=150.0,
-                    save_all=True,
-                    append_images=page_gen,
-                    quality=q,
-                    optimize=True
-                )
-            except StopIteration:
-                return None
-            
-            gc.collect()
-
+            # ◈ Apply Password directly without reading the file twice! ◈
             if password:
-                self.apply_password(pdf_path, password)
+                writer.encrypt(password)
+
+            with open(pdf_path, "wb") as f:
+                writer.write(f)
 
             return pdf_path
+            
         except Exception as e:
-            logger.error(f"PDF v2 creation failed: {e}")
+            logger.error(f"PDF Streaming Engine failed: {e}")
             return None
+            
+        finally:
+            # ◈ STRICT CLEANUP ◈
+            try:
+                writer.close()
+            except:
+                pass
+                
+            for tf in temp_files:
+                if tf.exists():
+                    try:
+                        tf.unlink()
+                    except:
+                        pass
+            gc.collect()
 
     async def download_cover(self, cover_url: str, output_path: Path, headers: dict = None) -> bool:
         if not cover_url:
