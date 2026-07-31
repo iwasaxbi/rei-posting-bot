@@ -88,11 +88,26 @@ class Hentai20API:
                         status = tds[1].text.strip()
                         break
 
+            # ◈ NEW SMART EXTRACTORS (GENRES & SYNOPSIS) ◈
+            genres = []
+            mgen_div = soup.find("span", class_="mgen")
+            if mgen_div:
+                for a in mgen_div.find_all("a"):
+                    genres.append(a.text.strip())
+
+            description = ""
+            desc_div = soup.find("div", itemprop="description") or soup.find("div", class_="entry-content")
+            if desc_div:
+                p_tags = desc_div.find_all("p")
+                description = " ".join([p.text.strip() for p in p_tags if p.text.strip()])
+
             return {
                 "id": manga_id,
                 "title": title,
                 "cover_url": cover_url,
-                "status": status
+                "status": status,
+                "genres": genres,          # Now passing genres to Bot.py
+                "description": description # Now passing synopsis to Bot.py
             }
         except Exception as e:
             logger.error(f"Hentai20 Details operational exception: {e}", exc_info=True)
