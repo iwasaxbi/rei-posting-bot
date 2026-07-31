@@ -47,13 +47,19 @@ class Hentai20API:
                     title = a_tag.get("title") or (card.find("div", class_="tt").text.strip() if card.find("div", class_="tt") else "Unknown")
                     manga_id = href.rstrip("/").split("/")[-1]
                     
+                    # ◈ ZERO GUESSING FIX: Bypass lazy loading placeholders & Base64 crash
                     cover_url = ""
                     if img_tag:
-                        # ◈ ZERO GUESSING HD EXTRACTION: Read WP's native high-res tags
-                        if img_tag.has_attr("srcset") and img_tag["srcset"]:
-                            cover_url = img_tag["srcset"].split(",")[-1].strip().split(" ")[0]
-                        else:
-                            cover_url = img_tag.get("data-src") or img_tag.get("src", "")
+                        # Priority 1: Real Lazy-Load URLs
+                        cover_url = img_tag.get("data-src") or img_tag.get("data-lazy-src") or img_tag.get("src", "")
+                        
+                        # Fix Telegram Crash: Reject base64 strings
+                        if cover_url.startswith("data:image"):
+                            cover_url = "https://placehold.co/400x600.jpg?text=No+Cover"
+                            
+                        # HD UPGRADE: Strip WordPress dimension filters (-175x238) safely
+                        if cover_url and not cover_url.startswith("http://placehold.co"):
+                            cover_url = re.sub(r'-\d+x\d+(?=\.[a-zA-Z0-9]+$)', '', cover_url)
                     
                     results.append({
                         "id": manga_id,
@@ -82,14 +88,15 @@ class Hentai20API:
             
             thumb_div = soup.find("div", class_="thumb")
             cover_img = thumb_div.find("img") if thumb_div else None
-            cover_url = ""
             
+            # ◈ ZERO GUESSING FIX: Same protection for Details page
+            cover_url = ""
             if cover_img:
-                # ◈ ZERO GUESSING HD EXTRACTION
-                if cover_img.has_attr("srcset") and cover_img["srcset"]:
-                    cover_url = cover_img["srcset"].split(",")[-1].strip().split(" ")[0]
-                else:
-                    cover_url = cover_img.get("data-src") or cover_img.get("src", "")
+                cover_url = cover_img.get("data-src") or cover_img.get("data-lazy-src") or cover_img.get("src", "")
+                if cover_url.startswith("data:image"):
+                    cover_url = "https://placehold.co/400x600.jpg?text=No+Cover"
+                if cover_url and not cover_url.startswith("http://placehold.co"):
+                    cover_url = re.sub(r'-\d+x\d+(?=\.[a-zA-Z0-9]+$)', '', cover_url)
             
             status = "Unknown"
             info_table = soup.find("table", class_="infotable")
@@ -100,7 +107,6 @@ class Hentai20API:
                         status = tds[1].text.strip()
                         break
 
-            # ◈ SMART EXTRACTORS (GENRES & SYNOPSIS)
             genres = []
             mgen_div = soup.find("span", class_="mgen")
             if mgen_div:
