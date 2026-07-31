@@ -14,6 +14,8 @@ class Hentai20API:
             "Accept-Language": "en-US,en;q=0.9"
         }
         self.session = None
+        # ◈ TELEGRAM-SAFE FALLBACK: Prevents /search command from crashing
+        self.fallback_cover = "https://i.imgur.com/qLw0qWd.png"
 
     async def __aenter__(self):
         self.session = aiohttp.ClientSession(headers=self.headers)
@@ -22,6 +24,24 @@ class Hentai20API:
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         if self.session:
             await self.session.close()
+
+    def get_hd_url(self, img_tag) -> str:
+        """◈ CORE FIX: Safely extracts HD image without crashing Telegram."""
+        if not img_tag:
+            return self.fallback_cover
+            
+        # Priority: data-lazy-src -> data-src -> src
+        url = img_tag.get("data-lazy-src") or img_tag.get("data-src") or img_tag.get("src", "")
+        url = url.strip()
+        
+        # 1. Block Base64/Empty URLs from crashing Telegram
+        if not url or url.startswith("data:image") or not url.startswith("http"):
+            return self.fallback_cover
+            
+        # 2. Perfect HD Regex: Safely removes '-175x238' while keeping '.jpg' intact
+        # Example: image-175x238.jpg?v=1 -> image.jpg?v=1
+        hd_url = re.sub(r'-\d+x\d+(\.[a-zA-Z0-9]+)', r'\1', url)
+        return hd_url
 
     async def search_manga(self, query: str) -> list:
         try:
@@ -47,19 +67,8 @@ class Hentai20API:
                     title = a_tag.get("title") or (card.find("div", class_="tt").text.strip() if card.find("div", class_="tt") else "Unknown")
                     manga_id = href.rstrip("/").split("/")[-1]
                     
-                    # ◈ ZERO GUESSING FIX: Bypass lazy loading placeholders & Base64 crash
-                    cover_url = ""
-                    if img_tag:
-                        # Priority 1: Real Lazy-Load URLs
-                        cover_url = img_tag.get("data-src") or img_tag.get("data-lazy-src") or img_tag.get("src", "")
-                        
-                        # Fix Telegram Crash: Reject base64 strings
-                        if cover_url.startswith("data:image"):
-                            cover_url = "https://placehold.co/400x600.jpg?text=No+Cover"
-                            
-                        # HD UPGRADE: Strip WordPress dimension filters (-175x238) safely
-                        if cover_url and not cover_url.startswith("http://placehold.co"):
-                            cover_url = re.sub(r'-\d+x\d+(?=\.[a-zA-Z0-9]+$)', '', cover_url)
+                    # ◈ Uses the Fail-Safe Engine
+                    cover_url = self.get_hd_url(img_tag)
                     
                     results.append({
                         "id": manga_id,
@@ -87,16 +96,10 @@ class Hentai20API:
             title = title_tag.text.strip() if title_tag else manga_id.replace("-", " ").title()
             
             thumb_div = soup.find("div", class_="thumb")
-            cover_img = thumb_div.find("img") if thumb_div else None
+            img_tag = thumb_div.find("img") if thumb_div else None
             
-            # ◈ ZERO GUESSING FIX: Same protection for Details page
-            cover_url = ""
-            if cover_img:
-                cover_url = cover_img.get("data-src") or cover_img.get("data-lazy-src") or cover_img.get("src", "")
-                if cover_url.startswith("data:image"):
-                    cover_url = "https://placehold.co/400x600.jpg?text=No+Cover"
-                if cover_url and not cover_url.startswith("http://placehold.co"):
-                    cover_url = re.sub(r'-\d+x\d+(?=\.[a-zA-Z0-9]+$)', '', cover_url)
+            # ◈ Uses the Fail-Safe Engine
+            cover_url = self.get_hd_url(img_tag)
             
             status = "Unknown"
             info_table = soup.find("table", class_="infotable")
