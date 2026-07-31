@@ -134,12 +134,17 @@ async def start_msg(client, message):
             if temp_row:
                 buttons.append(temp_row)
 
-            # Premium CTA Button (Smart Callback)
+            # ◈ ZERO GUESSING FIX: Compress FSub callback to bypass 64-byte limit
             if len(message.command) > 1:
                 deep_link = message.command[1]
-                buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", callback_data=f"fsub_verify_{deep_link}")])
+                # 'fv_' is 3 bytes. If deep_link is huge, use direct bot URL redirect
+                if len(deep_link) > 60:
+                    bot_info = await client.get_me()
+                    buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", url=f"https://t.me/{bot_info.username}?start={deep_link}")])
+                else:
+                    buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", callback_data=f"fv_{deep_link}")])
             else:
-                buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", callback_data="fsub_verify_none")])
+                buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", callback_data="fv_none")])
 
             # Fetch custom FSub photo
             fsub_pic = await _get_menu_photo("fsub")
@@ -326,9 +331,9 @@ async def start_msg(client, message):
 async def start_menu_cb(client, callback_query):
     try:
         caption = await _build_start_caption()
-        pic = await _get_menu_photo("start")  # Photo fetch ki
+        pic = await _get_menu_photo("start")
         buttons = _build_start_buttons()
-        await edit_msg_with_pic(callback_query.message, caption, buttons, pic_url=pic) # Photo pass ki
+        await edit_msg_with_pic(callback_query.message, caption, buttons, pic_url=pic)
         await callback_query.answer()
     except Exception as e:
         logger.error(e)
@@ -338,9 +343,9 @@ async def start_menu_cb(client, callback_query):
 async def about_menu_cb(client, callback_query):
     try:
         caption = await Seishiro.get_ui_text("ui_about", _default_about_text())
-        pic = await _get_menu_photo("about")  # Photo fetch ki
+        pic = await _get_menu_photo("about")
         buttons = [[InlineKeyboardButton("« Back", callback_data="start_menu")]]
-        await edit_msg_with_pic(callback_query.message, caption, InlineKeyboardMarkup(buttons), pic_url=pic) # Photo pass ki
+        await edit_msg_with_pic(callback_query.message, caption, InlineKeyboardMarkup(buttons), pic_url=pic)
         await callback_query.answer()
     except Exception as e:
         logger.error(e)
@@ -350,9 +355,9 @@ async def about_menu_cb(client, callback_query):
 async def help_menu(client, callback_query):
     try:
         caption = await Seishiro.get_ui_text("ui_help", _default_help_text())
-        pic = await _get_menu_photo("help")  # Photo fetch ki
+        pic = await _get_menu_photo("help")
         buttons = [[InlineKeyboardButton("« Back", callback_data="start_menu")]]
-        await edit_msg_with_pic(callback_query.message, caption, InlineKeyboardMarkup(buttons), pic_url=pic) # Photo pass ki
+        await edit_msg_with_pic(callback_query.message, caption, InlineKeyboardMarkup(buttons), pic_url=pic)
         await callback_query.answer()
     except Exception as e:
         logger.error(e)
@@ -384,7 +389,8 @@ async def confirm_share_unlock_cb(client, callback_query):
         await callback_query.answer("Something went wrong, try again.", show_alert=True)
 
 
-@Client.on_callback_query(filters.regex("^fsub_verify_(.*)$"))
+# ◈ NEW COMPRESSED HANDLER
+@Client.on_callback_query(filters.regex("^fv_(.*)$"))
 async def fsub_verify_cb(client, callback_query):
     try:
         deep_link = callback_query.matches[0].group(1)
