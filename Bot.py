@@ -238,7 +238,6 @@ class MangaDexBot:
             api_instance = self.get_api_instance(source)
             images = []
             
-            # ◈ SMART FIX: Hentai20 needs chapter_id (slug), not the full URL ◈
             images_arg = chapter_id if isinstance(api_instance, (MangaDexAPI, Hentai20API)) else chapter_url
             
             if hasattr(api_instance, '__aenter__'):
@@ -448,8 +447,10 @@ class MangaDexBot:
                 info = await api_instance.get_manga_info(manga_id)
                 chapters_list = await api_instance.get_manga_chapters(manga_id)
                 
+            # ◈ BUG FIX: Remove the poison pill from queue so it doesn't jam the system
             if not info:
-                logger.error("Could not fetch Manga Info from API!")
+                logger.error("◈ Could not fetch Manga Info from API! API returned 404 or bad link.")
+                await self.db_master.remove_from_queue(doc_id) 
                 return False
 
             title = info.get('title', 'Unknown Title')
@@ -473,7 +474,6 @@ class MangaDexBot:
                         
                 chapters_list = sorted(chapters_list, key=sort_key)
                 
-                # Bulk Query Prep
                 all_chapter_ids = []
                 for ch in chapters_list:
                     ch['manga_id'] = manga_id
@@ -482,7 +482,6 @@ class MangaDexBot:
                         ch['id'] = ch.get('chapter_id', str(ch.get('chapter')))
                     all_chapter_ids.append(ch['id'])
 
-                # 1 Single DB Request
                 uploaded_set = await self.db_master.get_uploaded_chapters_bulk(all_chapter_ids)
                 
                 skipped_count = len(uploaded_set)
@@ -589,6 +588,12 @@ class MangaDexBot:
         except Exception:
             pass
             
+        # ◈ FIX: Restored Startup Notification
+        try:
+            await self.telegram.send_notification("<b><blockquote>◈ SYSTEM ONLINE : SCHEDULER ACTIVE</blockquote></b>")
+        except:
+            pass
+
         monitor_task = asyncio.create_task(self.smart_scheduler_loop())
         
         try:
