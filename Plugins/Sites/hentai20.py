@@ -9,13 +9,10 @@ class Hentai20API:
     def __init__(self, config=None):
         self.base_url = "https://hentai20.io"
         self.headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Referer": self.base_url,
-            "Accept-Language": "en-US,en;q=0.9"
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Referer": self.base_url
         }
         self.session = None
-        # ◈ TELEGRAM-SAFE FALLBACK: Prevents /search command from crashing
-        self.fallback_cover = "https://i.imgur.com/qLw0qWd.png"
 
     async def __aenter__(self):
         self.session = aiohttp.ClientSession(headers=self.headers)
@@ -26,21 +23,34 @@ class Hentai20API:
             await self.session.close()
 
     def get_hd_url(self, img_tag) -> str:
-        """◈ CORE FIX: Safely extracts HD image without crashing Telegram."""
+        """
+        ◈ ZERO GUESSING ENGINE: Extract real URL and convert to HD.
+        No external fallback links that crash Telegram API.
+        """
         if not img_tag:
-            return self.fallback_cover
+            return ""
             
-        # Priority: data-lazy-src -> data-src -> src
-        url = img_tag.get("data-lazy-src") or img_tag.get("data-src") or img_tag.get("src", "")
-        url = url.strip()
+        # Priority scan to bypass Lazy-Load Base64 traps
+        candidates = [
+            img_tag.get("data-src", ""),
+            img_tag.get("data-lazy-src", ""),
+            img_tag.get("src", "")
+        ]
         
-        # 1. Block Base64/Empty URLs from crashing Telegram
-        if not url or url.startswith("data:image") or not url.startswith("http"):
-            return self.fallback_cover
+        valid_url = ""
+        for url in candidates:
+            url = str(url).strip()
+            # Must be a real HTTP link, not a base64 encoded string
+            if url.startswith("http"):
+                valid_url = url
+                break
+                
+        if not valid_url:
+            return ""
             
-        # 2. Perfect HD Regex: Safely removes '-175x238' while keeping '.jpg' intact
-        # Example: image-175x238.jpg?v=1 -> image.jpg?v=1
-        hd_url = re.sub(r'-\d+x\d+(\.[a-zA-Z0-9]+)', r'\1', url)
+        # ◈ PERFECT HD REGEX: Safely removes -175x238 before .jpg/.png/.webp
+        # Works perfectly even if there is a query string like ?v=123 at the end
+        hd_url = re.sub(r'-\d+x\d+(?=\.[a-zA-Z0-9]{3,4})', '', valid_url)
         return hd_url
 
     async def search_manga(self, query: str) -> list:
@@ -50,7 +60,6 @@ class Hentai20API:
             
             async with self.session.get(url, params=params, timeout=20.0) as response:
                 if response.status != 200:
-                    logger.error(f"Hentai20 Search returned status: {response.status}")
                     return []
                 html = await response.text()
 
@@ -64,10 +73,12 @@ class Hentai20API:
                 
                 if a_tag:
                     href = a_tag["href"]
-                    title = a_tag.get("title") or (card.find("div", class_="tt").text.strip() if card.find("div", class_="tt") else "Unknown")
+                    title = a_tag.get("title")
+                    if not title:
+                        tt = card.find("div", class_="tt")
+                        title = tt.text.strip() if tt else "Unknown"
+                        
                     manga_id = href.rstrip("/").split("/")[-1]
-                    
-                    # ◈ Uses the Fail-Safe Engine
                     cover_url = self.get_hd_url(img_tag)
                     
                     results.append({
@@ -78,7 +89,7 @@ class Hentai20API:
                     })
             return results
         except Exception as e:
-            logger.error(f"Hentai20 Search operational exception: {e}", exc_info=True)
+            logger.error(f"Hentai20 Search exception: {e}")
             return []
 
     async def get_manga_info(self, manga_id: str) -> dict:
@@ -86,7 +97,6 @@ class Hentai20API:
             url = f"{self.base_url}/manga/{manga_id}/"
             async with self.session.get(url, timeout=20.0) as response:
                 if response.status != 200:
-                    logger.error(f"Hentai20 Details engine returned status: {response.status}")
                     return None
                 html = await response.text()
 
@@ -97,8 +107,6 @@ class Hentai20API:
             
             thumb_div = soup.find("div", class_="thumb")
             img_tag = thumb_div.find("img") if thumb_div else None
-            
-            # ◈ Uses the Fail-Safe Engine
             cover_url = self.get_hd_url(img_tag)
             
             status = "Unknown"
@@ -131,7 +139,7 @@ class Hentai20API:
                 "description": description
             }
         except Exception as e:
-            logger.error(f"Hentai20 Details operational exception: {e}", exc_info=True)
+            logger.error(f"Hentai20 Details exception: {e}")
             return None
 
     async def get_manga_chapters(self, manga_id: str) -> list:
@@ -155,7 +163,6 @@ class Hentai20API:
                 if a_tag:
                     href = a_tag["href"]
                     ch_num = li["data-num"]
-                    
                     chapter_id = href.rstrip("/").split("/")[-1]
                     
                     chapters.append({
@@ -165,8 +172,7 @@ class Hentai20API:
                     })
             
             return chapters
-        except Exception as e:
-            logger.error(f"Hentai20 Chapter list extraction exception: {e}", exc_info=True)
+        except Exception:
             return None
 
     async def get_chapter_info(self, chapter_id: str) -> dict:
@@ -184,8 +190,7 @@ class Hentai20API:
                 "chapter": ch_num,
                 "title": f"Chapter {ch_num}"
             }
-        except Exception as e:
-            logger.error(f"Hentai20 Chapter info resolver parsing exception: {e}")
+        except Exception:
             return {"manga_title": "Manga", "chapter": "1", "title": "Chapter 1"}
 
     async def get_chapter_images(self, chapter_id: str) -> list:
@@ -216,6 +221,5 @@ class Hentai20API:
                         if clean_url:
                             images.append(clean_url)
             return images
-        except Exception as e:
-            logger.error(f"Hentai20 Image asset compilation exception: {e}", exc_info=True)
+        except Exception:
             return []
