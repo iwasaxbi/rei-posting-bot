@@ -521,6 +521,22 @@ class Master:
         except Exception as e:
             return False
 
+    async def get_uploaded_chapters_bulk(self, chapter_ids: List[str]) -> set:
+        """
+        ◈ SMART BULK ENGINE: Checks multiple chapter IDs at once.
+        Returns a Set of IDs that are already uploaded in O(1) lookup time.
+        """
+        try:
+            if not chapter_ids:
+                return set()
+            # 1 single request to DB using the $in operator
+            cursor = self.manga_chapters.find({"_id": {"$in": chapter_ids}}, {"_id": 1})
+            uploaded = await cursor.to_list(length=len(chapter_ids))
+            return {doc["_id"] for doc in uploaded}
+        except Exception as e:
+            logging.error(f"Bulk chapter check error: {e}")
+            return set()
+
     async def get_chapter_file(self, chapter_id: str) -> Optional[str]:
         try:
             chapter = await self.manga_chapters.find_one({"_id": chapter_id})
