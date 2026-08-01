@@ -43,3 +43,10 @@ class Config:
 
     DEFAULT_FILENAME_FORMAT = "{manga_name} [Ch-{chapter}]"
     FILE_STORE_BOT_USERNAME = "AxbiFlixBot"
+
+    # ==========================================
+    # ◈ MONETIZATION & SHIELD (NEW)
+    # ==========================================
+    VERCEL_SHIELD_URL = os.getenv("VERCEL_SHIELD_URL", "") # e.g., https://your-shield.vercel.app/
+    SHORTX_API = os.getenv("SHORTX_API", "")
+    SHAREUS_API = os.getenv("SHAREUS_API", "")
