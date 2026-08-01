@@ -10,7 +10,7 @@ from pyrogram import Client, filters, enums
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from database.database import Seishiro
 from config import Config
-from Plugins.helper import edit_msg_with_pic, user_data
+from Plugins.helper import edit_msg_with_pic, user_data, get_paywall_link
 
 logger = logging.getLogger(__name__)
 logger.info("PLUGIN LOAD: start.py loaded successfully")
@@ -218,8 +218,9 @@ async def start_msg(client, message):
                         "<blockquote>◈ <i>You don't have enough credits to read this.</i>\n"
                         "✦ <i>Verify to earn <b>+2 Credits</b> ❞</i></blockquote>"
                     )
-                    # Temporary Shield Link (To be updated in Step 3)
-                    shield_url = f"https://your-vercel-shield.vercel.app/?payload=dl_{chapter_id}"
+                    # ◈ DYNAMIC ROTATOR & SHIELD LINK ◈
+                    bot_info = await client.get_me()
+                    shield_url = await get_paywall_link(bot_info.username, payload)
                     keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("◈ Verify to Unlock", url=shield_url)]])
                     await message.reply_text(paywall_cap, reply_markup=keyboard, parse_mode=enums.ParseMode.HTML)
                     return
@@ -324,8 +325,9 @@ async def start_msg(client, message):
                             "<blockquote>◈ <i>You don't have enough credits to read this.</i>\n"
                             "✦ <i>Verify to earn <b>+2 Credits</b> ❞</i></blockquote>"
                         )
-                        # Temporary Shield Link (To be updated in Step 3)
-                        shield_url = f"https://your-vercel-shield.vercel.app/?payload={param}"
+                        # ◈ DYNAMIC ROTATOR & SHIELD LINK ◈
+                        bot_info = await client.get_me()
+                        shield_url = await get_paywall_link(bot_info.username, payload)
                         keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("◈ Verify to Unlock", url=shield_url)]])
                         await message.reply_text(paywall_cap, reply_markup=keyboard, parse_mode=enums.ParseMode.HTML)
                         return
