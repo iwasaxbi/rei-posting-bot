@@ -4,6 +4,8 @@
 
 import logging
 import random
+import aiohttp
+from urllib.parse import quote
 from pyrogram import Client, filters, enums
 from pyrogram.types import InputMediaPhoto
 from config import Config
@@ -40,13 +42,11 @@ def get_random_pic():
         return random.choice(Config.PICS)
     return "https://ibb.co/mVkSySr7"
 
-# ─── NAYA UPDATED FUNCTION YAHAN HAI ───
 async def edit_msg_with_pic(message, text, buttons, pic_url=None):
     """
     Edits the message text and optionally the media structurally.
     Prevents visual layout fragmentation during state transitions.
     """
-    # Agar nayi photo (pic_url) aayi hai toh wo use hogi, warna purani wali hi rahegi
     pic = pic_url or (message.photo.file_id if message.photo else get_random_pic())
     
     try:
@@ -70,7 +70,6 @@ async def edit_msg_with_pic(message, text, buttons, pic_url=None):
              await message.reply_photo(pic, caption=text, reply_markup=buttons, parse_mode=enums.ParseMode.HTML)
         except Exception as err:
              logger.error(f"Failed infrastructure frame deployment: {err}")
-# ───────────────────────────────────────
 
 async def edit_msg_with_cover(message, text, buttons, cover_url=None):
     pic = cover_url or get_random_pic()
@@ -136,4 +135,42 @@ async def check_share_gate(user_id):
         return await Seishiro.is_user_unlocked(user_id)
     except Exception as e:
         logger.error(f"Share gate check failed for {user_id}: {e}")
-        return True  # fail-open: never lock a user out due to a DB error
+        return True  
+
+# ==========================================
+# ◈ MONETIZATION & SHIELD ENGINE (NEW)
+# ==========================================
+
+async def get_paywall_link(bot_username: str, payload: str) -> str:
+    """
+    ◈ THE MASTER ROTATOR ENGINE
+    Generates a secure, shielded shortlink for the verification process.
+    Flow: Target URL -> Shortener API -> Vercel Shield
+    """
+    # 1. Generate the final reward link that user needs to reach
+    target_url = f"https://t.me/{bot_username}?start=verify_{payload}"
+    shortened_url = target_url # Safe fallback
+    
+    # 2. Call Ad-Shortener API (Using ShortX as primary)
+    if Config.SHORTX_API:
+        try:
+            # Change shortxlinks.com to your actual shortener domain if different
+            api_url = f"https://shortxlinks.com/api?api={Config.SHORTX_API}&url={quote(target_url)}&format=text"
+            
+            async with aiohttp.ClientSession() as session:
+                async with session.get(api_url, timeout=10) as response:
+                    if response.status == 200:
+                        text_resp = (await response.text()).strip()
+                        # Verify we got a real URL back, not an error message
+                        if text_resp.startswith("http"):
+                            shortened_url = text_resp
+        except Exception as e:
+            logger.error(f"Ad-Shortener API rotation failed: {e}")
+            
+    # 3. Wrap the shortened link inside the Vercel Shield
+    if Config.VERCEL_SHIELD_URL and shortened_url != target_url:
+        base_shield = Config.VERCEL_SHIELD_URL.rstrip('/')
+        final_shield_url = f"{base_shield}/?r={quote(shortened_url)}"
+        return final_shield_url
+        
+    return shortened_url
