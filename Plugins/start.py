@@ -125,7 +125,6 @@ async def start_msg(client, message):
             buttons = []
             temp_row = []
             
-            # Premium Button Logic: Hide messy titles & create a compact 2x2 grid
             for i, ch in enumerate(missing, start=1):
                 temp_row.append(InlineKeyboardButton(f"✦ Channel {i}", url=ch['url']))
                 if len(temp_row) == 2:
@@ -134,10 +133,8 @@ async def start_msg(client, message):
             if temp_row:
                 buttons.append(temp_row)
 
-            # ◈ ZERO GUESSING FIX: Compress FSub callback to bypass 64-byte limit
             if len(message.command) > 1:
                 deep_link = message.command[1]
-                # 'fv_' is 3 bytes. If deep_link is huge, use direct bot URL redirect
                 if len(deep_link) > 60:
                     bot_info = await client.get_me()
                     buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", url=f"https://t.me/{bot_info.username}?start={deep_link}")])
@@ -146,10 +143,7 @@ async def start_msg(client, message):
             else:
                 buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", callback_data="fv_none")])
 
-            # Fetch custom FSub photo
             fsub_pic = await _get_menu_photo("fsub")
-            
-            # Premium Framed Caption
             fsub_caption = (
                 f"╭─〔 <b>Access Restricted 🔒</b> 〕─╮\n"
                 f"╰───────────────╯\n\n"
@@ -179,14 +173,84 @@ async def start_msg(client, message):
 
         if len(message.command) > 1:
             payload = message.command[1]
+            user_id = message.from_user.id
+
+            # ◈ 0. VERIFICATION & REWARD LOGIC ◈
+            if payload.startswith("verify_"):
+                token = payload.replace("verify_", "")
+                
+                # Reward 2 Credits
+                await Seishiro.add_credits(user_id, 2)
+                
+                verify_pic = await _get_menu_photo("verify")
+                verify_caption = (
+                    "╭─〔 <b>Verification Successful</b> 〕─╮\n"
+                    "╰───────────────╯\n\n"
+                    "<blockquote>◈ <i>Your access token has been verified.</i>      ❞</blockquote>\n\n"
+                    "<blockquote>✦ <b>[ +2 CREDITS ]</b> <i>added to your account.</i>\n"
+                    "➤ <i>You can now unlock your requested chapters.</i></blockquote>"
+                )
+                
+                bot_info = await client.get_me()
+                keyboard = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("◈ Access Chapters", url=f"https://t.me/{bot_info.username}?start=manga_{token}")],
+                    [InlineKeyboardButton("◆ Buy Premium", url="https://t.me/PROAXBI")]
+                ])
+                
+                await message.reply_photo(
+                    photo=verify_pic,
+                    caption=verify_caption,
+                    reply_markup=keyboard,
+                    parse_mode=enums.ParseMode.HTML
+                )
+                return
 
             # ◈ 1. SINGLE CHAPTER DOWNLOAD (Legacy Fallback) ◈
-            if payload.startswith("dl_"):
+            elif payload.startswith("dl_"):
                 chapter_id = payload.replace("dl_", "")
+                
+                # ◈ PAYWALL CHECK ◈
+                credits = await Seishiro.get_credits(user_id)
+                if credits < 1:
+                    paywall_cap = (
+                        "╭─〔 <b>Access Denied</b> 〕─╮\n"
+                        "╰───────────────╯\n\n"
+                        "<blockquote>◈ <i>You don't have enough credits to read this.</i>\n"
+                        "✦ <i>Verify to earn <b>+2 Credits</b> ❞</i></blockquote>"
+                    )
+                    # Temporary Shield Link (To be updated in Step 3)
+                    shield_url = f"https://your-vercel-shield.vercel.app/?payload=dl_{chapter_id}"
+                    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("◈ Verify to Unlock", url=shield_url)]])
+                    await message.reply_text(paywall_cap, reply_markup=keyboard, parse_mode=enums.ParseMode.HTML)
+                    return
+                
+                # Deduct 1 Credit
+                await Seishiro.deduct_credits(user_id, 1)
+
                 file_id = await Seishiro.get_chapter_file(chapter_id)
                 if file_id:
                     try:
-                        await message.reply_document(file_id)
+                        sent_msg = await message.reply_document(file_id)
+                        
+                        # Auto Delete Alert
+                        alert_msg = await message.reply_text(
+                            "╭─〔 <b>Auto-Delete Active</b> 〕─╮\n"
+                            "<blockquote>◈ <i>This file will be deleted in <b>5 Minutes</b>.</i>\n"
+                            "➤ <i>Forward it to Saved Messages immediately!</i> ❞</blockquote>",
+                            parse_mode=enums.ParseMode.HTML
+                        )
+                        
+                        # ◈ THE AUTO DELETE TASK ◈
+                        async def auto_delete_task(m1, m2):
+                            await asyncio.sleep(300) # 5 Minutes
+                            try:
+                                await m1.delete()
+                                await m2.delete()
+                            except Exception:
+                                pass
+                        
+                        asyncio.create_task(auto_delete_task(sent_msg, alert_msg))
+                        
                     except Exception as e:
                         logger.error(f"Failed sending structural file {file_id}: {e}")
                         await message.reply("◆ error sending file. it might have been deleted.")
@@ -251,7 +315,21 @@ async def start_msg(client, message):
                 
                 # ─── THE NEW MASTER LINK (ALL-IN-ONE BATCH SENDER) ───
                 else:
-                    # Decoder for the payload created in Bot.py
+                    # ◈ PAYWALL CHECK ◈
+                    credits = await Seishiro.get_credits(user_id)
+                    if credits < 1:
+                        paywall_cap = (
+                            "╭─〔 <b>Access Denied</b> 〕─╮\n"
+                            "╰───────────────╯\n\n"
+                            "<blockquote>◈ <i>You don't have enough credits to read this.</i>\n"
+                            "✦ <i>Verify to earn <b>+2 Credits</b> ❞</i></blockquote>"
+                        )
+                        # Temporary Shield Link (To be updated in Step 3)
+                        shield_url = f"https://your-vercel-shield.vercel.app/?payload={param}"
+                        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("◈ Verify to Unlock", url=shield_url)]])
+                        await message.reply_text(paywall_cap, reply_markup=keyboard, parse_mode=enums.ParseMode.HTML)
+                        return
+
                     def decode_payload(string):
                         padding = 4 - (len(string) % 4)
                         if padding != 4: string += "=" * padding
@@ -263,33 +341,59 @@ async def start_msg(client, message):
                     manga_id = decode_payload(param)
                     status = await message.reply("◈ <i>Accessing Vault...</i>", parse_mode=enums.ParseMode.HTML)
                     
-                    # Fetch all uploaded chapters for this manga from our DB
                     chapters = await Seishiro.get_uploaded_chapters(manga_id=manga_id, limit=300)
                     
                     if not chapters:
                         await status.edit_text("❌ <b>Files Not Found.</b> They might have been removed from the server.", parse_mode=enums.ParseMode.HTML)
                         return
-                        
+                    
+                    # Deduct 1 Credit upon finding files
+                    await Seishiro.deduct_credits(user_id, 1)
+
                     await status.edit_text(f"✅ Found <b>{len(chapters)}</b> chapters! Sending them now...", parse_mode=enums.ParseMode.HTML)
                     
-                    # Sort chapters ascending so they read Chapter 1, 2, 3...
                     try:
                         chapters = sorted(chapters, key=lambda x: float(x.get('chapter_number', 0)))
                     except:
                         pass
                         
                     success_count = 0
+                    sent_messages = []
+                    
                     for ch in chapters:
                         file_id = ch.get("file_id")
                         if file_id:
                             try:
-                                await message.reply_document(file_id)
+                                msg = await message.reply_document(file_id)
+                                sent_messages.append(msg)
                                 success_count += 1
-                                await asyncio.sleep(0.4) # FloodWait prevention buffer
+                                await asyncio.sleep(0.4) 
                             except Exception as e:
                                 logger.error(f"Failed sending file: {e}")
                                 
-                    await status.edit_text(f"🎉 <b>Batch Complete!</b>\n\n<blockquote>✦ Sent <b>{success_count}</b> chapters successfully. Enjoy reading ❞</blockquote>", parse_mode=enums.ParseMode.HTML)
+                    if success_count > 0:
+                        alert_msg = await status.edit_text(
+                            f"╭─〔 <b>Batch Complete</b> 〕─╮\n"
+                            f"<blockquote>✦ Sent <b>{success_count}</b> chapters successfully. Enjoy reading ❞</blockquote>\n\n"
+                            f"╭─〔 <b>Auto-Delete Active</b> 〕─╮\n"
+                            f"<blockquote>◈ <i>These files will be deleted in <b>5 Minutes</b>.</i>\n"
+                            f"➤ <i>Forward them to Saved Messages immediately!</i> ❞</blockquote>",
+                            parse_mode=enums.ParseMode.HTML
+                        )
+                        sent_messages.append(alert_msg)
+
+                        # ◈ THE BATCH AUTO DELETE TASK ◈
+                        async def batch_auto_delete(msgs):
+                            await asyncio.sleep(300) # 5 Minutes
+                            for m in msgs:
+                                try:
+                                    await m.delete()
+                                except Exception:
+                                    pass
+                        
+                        asyncio.create_task(batch_auto_delete(sent_messages))
+                    else:
+                         await status.edit_text("❌ Could not send files.")
                     return
 
         try:
@@ -389,13 +493,11 @@ async def confirm_share_unlock_cb(client, callback_query):
         await callback_query.answer("Something went wrong, try again.", show_alert=True)
 
 
-# ◈ NEW COMPRESSED HANDLER
 @Client.on_callback_query(filters.regex("^fv_(.*)$"))
 async def fsub_verify_cb(client, callback_query):
     try:
         deep_link = callback_query.matches[0].group(1)
         
-        # 1. Background me check karega ki user ne sachme join kiya ya nahi
         from Plugins.helper import check_fsub
         missing = await check_fsub(client, callback_query.from_user.id)
         if missing:
@@ -404,13 +506,11 @@ async def fsub_verify_cb(client, callback_query):
             
         await callback_query.answer("✅ Verified successfully!", show_alert=False)
         
-        # 2. Warning message ko delete karega clean UI ke liye
         try:
             await callback_query.message.delete()
         except Exception:
             pass
         
-        # 3. Message object ko modify karke Start command ko auto-trigger karega
         mock_message = callback_query.message
         mock_message.from_user = callback_query.from_user
         
@@ -421,7 +521,6 @@ async def fsub_verify_cb(client, callback_query):
             mock_message.command = ["start"]
             mock_message.text = "/start"
             
-        # Bina /start type kiye aage ka flow chala dega
         await start_msg(client, mock_message)
         
     except Exception as e:
