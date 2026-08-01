@@ -37,6 +37,7 @@ class Master:
             _id=int(id),
             username=username.lower() if username else None,
             join_date=date.today().isoformat(),
+            credits=0, # ◈ UNIVERSAL CREDIT SYSTEM (Base Value)
             ban_status=dict(
                 is_banned=False,
                 ban_duration=0,
@@ -74,6 +75,48 @@ class Master:
 
     async def delete_user(self, user_id):
         await self.user_data.delete_one({"_id": int(user_id)})
+
+    # ==========================================
+    # ◈ UNIVERSAL CREDIT ENGINE METHODS
+    # ==========================================
+
+    async def get_credits(self, user_id: int) -> int:
+        """Fetch user credits. Returns 0 safely if not found or old user."""
+        try:
+            user = await self.user_data.find_one({"_id": int(user_id)})
+            return user.get("credits", 0) if user else 0
+        except Exception as e:
+            logging.error(f"Error getting credits for {user_id}: {e}")
+            return 0
+
+    async def add_credits(self, user_id: int, amount: int) -> bool:
+        """Adds credits to user account (e.g., after watching an ad)."""
+        try:
+            await self.user_data.update_one(
+                {"_id": int(user_id)},
+                {"$inc": {"credits": amount}},
+                upsert=True
+            )
+            return True
+        except Exception as e:
+            logging.error(f"Error adding credits to {user_id}: {e}")
+            return False
+
+    async def deduct_credits(self, user_id: int, amount: int) -> bool:
+        """Deducts credits for reading/downloading manga."""
+        try:
+            await self.user_data.update_one(
+                {"_id": int(user_id)},
+                {"$inc": {"credits": -amount}}
+            )
+            return True
+        except Exception as e:
+            logging.error(f"Error deducting credits from {user_id}: {e}")
+            return False
+
+    # ==========================================
+    # ◈ USER BAN & UNLOCK METHODS
+    # ==========================================
 
     async def is_user_banned(self, user_id):
         try:
