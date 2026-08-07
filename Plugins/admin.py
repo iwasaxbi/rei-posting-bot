@@ -5,6 +5,7 @@
 
 import logging
 import asyncio
+import os
 from pyrogram import Client, filters, enums
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
 from pyrogram.errors import FloodWait, UserIsBlocked, InputUserDeactivated
@@ -67,6 +68,50 @@ async def view_admins_handler(client, message):
     except Exception as e:
         logger.error(f"Error listing admins: {e}")
         await message.reply(f"❌ Error: {str(e)}")
+
+
+# ==========================================
+# ◈ NEW /users COMMAND (ADMIN ONLY)
+# ==========================================
+@Client.on_message(filters.command("users") & filters.private & admin)
+async def get_users_list(client, message):
+    try:
+        status = await message.reply("<blockquote>◈ <i>Fetching user data from database...</i> ❞</blockquote>", parse_mode=enums.ParseMode.HTML)
+        
+        total_users = await Seishiro.total_users_count()
+        all_users = await Seishiro.get_all_users()
+        
+        if total_users == 0:
+            await status.edit_text("<blockquote>◈ <i>Database is currently empty.</i> ❞</blockquote>", parse_mode=enums.ParseMode.HTML)
+            return
+        
+        # Create a text file with all user IDs to prevent Telegram message length crash
+        filename = "users_list.txt"
+        with open(filename, "w") as f:
+            f.write(f"◈ Total Registered Users: {total_users}\n")
+            f.write("="*30 + "\n\n")
+            for uid in all_users:
+                f.write(f"{uid}\n")
+        
+        caption = (
+            f"╭─〔 <b>Database Statistics</b> 〕─╮\n"
+            f"╰───────────────╯\n\n"
+            f"<blockquote>◈ <i>Total Registered Users:</i> <b>{total_users}</b> ❞</blockquote>\n"
+            f"<blockquote>➤ <i>Full user ID list is attached below as a document.</i></blockquote>"
+        )
+        
+        await message.reply_document(
+            document=filename,
+            caption=caption,
+            parse_mode=enums.ParseMode.HTML
+        )
+        
+        await status.delete()
+        os.remove(filename) # Clean up the file from server after sending
+        
+    except Exception as e:
+        logger.error(f"Error in /users command: {e}")
+        await message.reply(f"❌ Runtime Error: {str(e)}")
 
 
 @Client.on_message(filters.command("set_watermark") & filters.private & admin)
