@@ -156,9 +156,15 @@ async def start_msg(client, message):
         missing = await check_fsub(client, message.from_user.id)
         if missing:
             buttons = []
+            temp_row = []
+            
             for i, ch in enumerate(missing, start=1):
-                label = "✦ Request to Join" if len(missing) == 1 else f"✦ Request to Join {i}"
-                buttons.append([InlineKeyboardButton(label, url=ch['url'])])
+                temp_row.append(InlineKeyboardButton(f"✦ Channel {i}", url=ch['url']))
+                if len(temp_row) == 2:
+                    buttons.append(temp_row)
+                    temp_row = []
+            if temp_row:
+                buttons.append(temp_row)
 
             if len(message.command) > 1:
                 deep_link = message.command[1]
@@ -170,17 +176,21 @@ async def start_msg(client, message):
             else:
                 buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", callback_data="fv_none")])
 
-            fsub_text = (
-                "╭─〔 <b>Access Required</b> 〕─╮\n"
-                "╰───────────────╯\n\n"
-                "<blockquote>◈ <i>Here is your link! Click below to proceed.</i> ❞</blockquote>"
+            fsub_pic = await _get_menu_photo("fsub")
+            fsub_caption = (
+                f"╭─〔 <b>Access Restricted 🔒</b> 〕─╮\n"
+                f"╰───────────────╯\n\n"
+                f"<blockquote>◈ <i>To prevent spam and keep the bot fast, please join our official updates channels.</i></blockquote>\n\n"
+                f"<b>How to Unlock:</b>\n"
+                f"<blockquote>➤ Join the channels linked below.\n"
+                f"➤ Tap <b>Continue</b> to verify.</blockquote>"
             )
             
-            await message.reply_text(
-                text=fsub_text,
+            await message.reply_photo(
+                photo=fsub_pic,
+                caption=fsub_caption,
                 reply_markup=InlineKeyboardMarkup(buttons),
-                parse_mode=enums.ParseMode.HTML,
-                disable_web_page_preview=True
+                parse_mode=enums.ParseMode.HTML
             )
             return
 
