@@ -69,27 +69,55 @@ class MangaDexBot:
         )
         self.processing = False
 
+    async def _fetch_channel_from_db(self, db_func):
+        """Bot se set ki gayi channel ID ko pehle USER_ID se, warna global DB se live fetch karta hai."""
+        if self.Config.USER_ID:
+            try:
+                ch = await db_func(self.Config.USER_ID)
+                if ch:
+                    return int(ch)
+            except TypeError:
+                pass
+            except Exception as e:
+                logger.error(f"User-level channel fetch error: {e}")
+
+        try:
+            ch = await db_func()
+            if ch:
+                return int(ch)
+        except Exception as e:
+            logger.error(f"Global channel fetch error: {e}")
+        return None
+
     async def resolve_dynamic_config(self):
         if not self.Config.USE_DATABASE:
             return
 
+        # Purani cached IDs clear karo taaki hamesha bot se set fresh IDs hi use hon
+        self.upload_channel_id = None
+        self.dump_channel_id = None
+
         try:
-            db_channel = await self.db_master.get_default_channel()
+            db_channel = await self._fetch_channel_from_db(self.db_master.get_default_channel)
             if db_channel:
-                self.upload_channel_id = int(db_channel)
+                self.upload_channel_id = db_channel
             if self.telegram:
                 self.telegram.channel_id = self.upload_channel_id
         except Exception as e:
             logger.error(f"Channel load error: {e}")
 
         try:
-            dump_channel = await self.db_master.get_dump_channel()
+            dump_channel = await self._fetch_channel_from_db(self.db_master.get_dump_channel)
             if dump_channel:
-                 self.dump_channel_id = int(dump_channel)
+                self.dump_channel_id = dump_channel
             else:
-                 self.dump_channel_id = self.upload_channel_id
+                self.dump_channel_id = self.upload_channel_id
         except Exception as e:
-             logger.error(f"Dump Channel load error: {e}")
+            logger.error(f"Dump Channel load error: {e}")
+
+        logger.info(
+            f"◈ Dynamic Channels Loaded -> Update Channel: {self.upload_channel_id} | Dump Channel: {self.dump_channel_id}"
+        )
 
         try:
             db_format = await self.db_master.get_format()
@@ -97,7 +125,7 @@ class MangaDexBot:
                 self.filename_format = db_format
             else:
                 self.filename_format = self.Config.DEFAULT_FILENAME_FORMAT
-        except Exception as e:
+        except Exception:
             self.filename_format = self.Config.DEFAULT_FILENAME_FORMAT
 
         try:
@@ -194,6 +222,9 @@ class MangaDexBot:
         collage_path = None 
 
         try:
+            if not batch_mode:
+                await self.resolve_dynamic_config()
+
             manga_id = chapter.get('manga_id')
             manga_title = chapter.get('manga_title', 'Unknown')
             chapter_id = chapter.get('id')
@@ -221,11 +252,11 @@ class MangaDexBot:
                 api_instance = self.get_api_instance(source)
                 try:
                     if hasattr(api_instance, '__aenter__'):
-                         async with api_instance as api:
-                             info = await api.get_manga_info(manga_id)
+                        async with api_instance as api:
+                            info = await api.get_manga_info(manga_id)
                     else:
-                         info = await api_instance.get_manga_info(manga_id)
-                         
+                        info = await api_instance.get_manga_info(manga_id)
+                        
                     if info:
                         self.manga_cache[manga_id] = info
                         await self.save_cache()
@@ -295,9 +326,9 @@ class MangaDexBot:
                 if banner_2_id:
                     outro_path = chapter_dir.parent / "outro_banner.jpg"
                     try:
-                         await self.telegram.app.download_media(banner_2_id, file_name=str(outro_path))
+                        await self.telegram.app.download_media(banner_2_id, file_name=str(outro_path))
                     except Exception:
-                         outro_path = None
+                        outro_path = None
                 
                 watermark = await self.db_master.get_watermark()
 
@@ -336,13 +367,14 @@ class MangaDexBot:
                 
                 target_dump = self.dump_channel_id if self.dump_channel_id else self.upload_channel_id
                 if not target_dump:
-                     return False
-                     
+                    logger.error("No Dump or Update channel set in Bot!")
+                    return False
+                    
                 original_cid = self.telegram.channel_id
                 self.telegram.channel_id = target_dump
 
                 async def ul_progress(curr, tot):
-                     await progress_hook(curr, tot, "Uploading")
+                    await progress_hook(curr, tot, "Uploading")
                 
                 upload_result = await self.telegram.upload_chapter(file_path, storage_caption, thumb_path, ul_progress)
                 self.telegram.channel_id = original_cid 
@@ -361,10 +393,11 @@ class MangaDexBot:
                         
                     caption = f"<blockquote><b>{manga_title}</b></blockquote>\n\n<blockquote><i>Ch {chapter_num}</i></blockquote>"
                     if self.upload_channel_id:
-                         await self.telegram.send_post(
+                        me = await self.telegram.app.get_me()
+                        await self.telegram.send_post(
                             chat_id=self.upload_channel_id, caption=caption, photo_path=post_photo,
-                            button_url=f"https://t.me/REI_Bot_Username?start=manga_{manga_id}",
-                            channel_link="https://t.me/your_update_channel"
+                            button_url=f"https://t.me/{me.username}?start=manga_{manga_id}",
+                            channel_link=None
                         )
 
                 logger.info("Chapter vaulted successfully!")
@@ -400,7 +433,7 @@ class MangaDexBot:
             await self.resolve_dynamic_config()
 
             link_lower = manga_link.lower()
-            source = "mangadex" # fallback
+            source = "mangadex"
             manga_id = None
 
             if "mangadex" in link_lower: 
@@ -447,7 +480,6 @@ class MangaDexBot:
                 info = await api_instance.get_manga_info(manga_id)
                 chapters_list = await api_instance.get_manga_chapters(manga_id)
                 
-            # ◈ BUG FIX: Remove the poison pill from queue so it doesn't jam the system
             if not info:
                 logger.error("◈ Could not fetch Manga Info from API! API returned 404 or bad link.")
                 await self.db_master.remove_from_queue(doc_id) 
@@ -461,7 +493,6 @@ class MangaDexBot:
             genres = ", ".join(raw_genres) if raw_genres else "Uncategorized"
             status = info.get('status', 'Ongoing')
 
-            # ◈ THE SMART SEQUENTIAL VAULTING (Bulk Query System) ◈
             if chapters_list:
                 logger.info(f"◈ Found {len(chapters_list)} chapters. Sorting mathematically...")
                 
@@ -495,7 +526,6 @@ class MangaDexBot:
             else:
                 logger.warning("◈ No chapters found to vault!")
 
-            # ◈ PREMIUM UI DECORATION ◈
             total_ch = len(chapters_list) if chapters_list else 0
             
             caption = (
@@ -525,7 +555,7 @@ class MangaDexBot:
                     reply_markup=keyboard,
                     parse_mode=enums.ParseMode.HTML
                 )
-                logger.info(f"◈ Successfully posted {title} to Main Channel!")
+                logger.info(f"◈ Successfully posted {title} to Main Channel ({self.upload_channel_id})!")
 
             await self.db_master.remove_from_queue(doc_id)
             return True
@@ -588,7 +618,6 @@ class MangaDexBot:
         except Exception:
             pass
             
-        # ◈ FIX: Restored Startup Notification
         try:
             await self.telegram.send_notification("<b><blockquote>◈ SYSTEM ONLINE : SCHEDULER ACTIVE</blockquote></b>")
         except:
