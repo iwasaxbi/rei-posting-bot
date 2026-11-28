@@ -16,6 +16,13 @@ logger = logging.getLogger(__name__)
 logger.info("PLUGIN LOAD: start.py loaded successfully")
 
 # ==========================================
+# ◈ PAYWALL / CREDIT SYSTEM SWITCH
+# False = Direct PDFs (Best for growing channel)
+# True  = Credit + Shortener Verification ON
+# ==========================================
+ENABLE_PAYWALL = False
+
+# ==========================================
 # ◈ PREMIUM DEFAULT TEXT BLOCKS
 # ==========================================
 
@@ -209,24 +216,23 @@ async def start_msg(client, message):
             elif payload.startswith("dl_"):
                 chapter_id = payload.replace("dl_", "")
                 
-                # ◈ PAYWALL CHECK ◈
-                credits = await Seishiro.get_credits(user_id)
-                if credits < 1:
-                    paywall_cap = (
-                        "╭─〔 <b>Access Denied</b> 〕─╮\n"
-                        "╰───────────────╯\n\n"
-                        "<blockquote>◈ <i>You don't have enough credits to read this.</i>\n"
-                        "✦ <i>Verify to earn <b>+2 Credits</b> ❞</i></blockquote>"
-                    )
-                    # ◈ DYNAMIC ROTATOR & SHIELD LINK ◈
-                    bot_info = await client.get_me()
-                    shield_url = await get_paywall_link(bot_info.username, payload)
-                    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("◈ Verify to Unlock", url=shield_url)]])
-                    await message.reply_text(paywall_cap, reply_markup=keyboard, parse_mode=enums.ParseMode.HTML)
-                    return
-                
-                # Deduct 1 Credit
-                await Seishiro.deduct_credits(user_id, 1)
+                # ◈ PAYWALL CHECK (Only if ENABLE_PAYWALL is True) ◈
+                if ENABLE_PAYWALL:
+                    credits = await Seishiro.get_credits(user_id)
+                    if credits < 1:
+                        paywall_cap = (
+                            "╭─〔 <b>Access Denied</b> 〕─╮\n"
+                            "╰───────────────╯\n\n"
+                            "<blockquote>◈ <i>You don't have enough credits to read this.</i>\n"
+                            "✦ <i>Verify to earn <b>+2 Credits</b> ❞</i></blockquote>"
+                        )
+                        bot_info = await client.get_me()
+                        shield_url = await get_paywall_link(bot_info.username, payload)
+                        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("◈ Verify to Unlock", url=shield_url)]])
+                        await message.reply_text(paywall_cap, reply_markup=keyboard, parse_mode=enums.ParseMode.HTML)
+                        return
+                    
+                    await Seishiro.deduct_credits(user_id, 1)
 
                 file_id = await Seishiro.get_chapter_file(chapter_id)
                 if file_id:
@@ -316,21 +322,21 @@ async def start_msg(client, message):
                 
                 # ─── THE NEW MASTER LINK (ALL-IN-ONE BATCH SENDER) ───
                 else:
-                    # ◈ PAYWALL CHECK ◈
-                    credits = await Seishiro.get_credits(user_id)
-                    if credits < 1:
-                        paywall_cap = (
-                            "╭─〔 <b>Access Denied</b> 〕─╮\n"
-                            "╰───────────────╯\n\n"
-                            "<blockquote>◈ <i>You don't have enough credits to read this.</i>\n"
-                            "✦ <i>Verify to earn <b>+2 Credits</b> ❞</i></blockquote>"
-                        )
-                        # ◈ DYNAMIC ROTATOR & SHIELD LINK ◈
-                        bot_info = await client.get_me()
-                        shield_url = await get_paywall_link(bot_info.username, payload)
-                        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("◈ Verify to Unlock", url=shield_url)]])
-                        await message.reply_text(paywall_cap, reply_markup=keyboard, parse_mode=enums.ParseMode.HTML)
-                        return
+                    # ◈ PAYWALL CHECK (Only if ENABLE_PAYWALL is True) ◈
+                    if ENABLE_PAYWALL:
+                        credits = await Seishiro.get_credits(user_id)
+                        if credits < 1:
+                            paywall_cap = (
+                                "╭─〔 <b>Access Denied</b> 〕─╮\n"
+                                "╰───────────────╯\n\n"
+                                "<blockquote>◈ <i>You don't have enough credits to read this.</i>\n"
+                                "✦ <i>Verify to earn <b>+2 Credits</b> ❞</i></blockquote>"
+                            )
+                            bot_info = await client.get_me()
+                            shield_url = await get_paywall_link(bot_info.username, payload)
+                            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("◈ Verify to Unlock", url=shield_url)]])
+                            await message.reply_text(paywall_cap, reply_markup=keyboard, parse_mode=enums.ParseMode.HTML)
+                            return
 
                     def decode_payload(string):
                         padding = 4 - (len(string) % 4)
@@ -349,8 +355,9 @@ async def start_msg(client, message):
                         await status.edit_text("❌ <b>Files Not Found.</b> They might have been removed from the server.", parse_mode=enums.ParseMode.HTML)
                         return
                     
-                    # Deduct 1 Credit upon finding files
-                    await Seishiro.deduct_credits(user_id, 1)
+                    # Deduct 1 Credit only if paywall is enabled
+                    if ENABLE_PAYWALL:
+                        await Seishiro.deduct_credits(user_id, 1)
 
                     await status.edit_text(f"✅ Found <b>{len(chapters)}</b> chapters! Sending them now...", parse_mode=enums.ParseMode.HTML)
                     
