@@ -526,16 +526,23 @@ class MangaDexBot:
             else:
                 logger.warning("◈ No chapters found to vault!")
 
+            # ◈ CLEAN SEARCH-FRIENDLY UI + AUTO-BANNER ◈
             total_ch = len(chapters_list) if chapters_list else 0
-            
+
+            clean_tag = re.sub(r'[^a-zA-Z0-9]', '', title)
+            hashtag_line = f"#{clean_tag} #Manhwa #ManhwaFlix" if clean_tag else "#Manhwa #ManhwaFlix"
+            genre_line = f"⌇ <b>ɢᴇɴʀᴇs:</b> {genres}\n" if genres and genres.lower() != "uncategorized" else ""
+
             caption = (
-                f"╭─〔 <b>{title}</b> 〕─╮\n"
-                f"╰───────────────╯\n\n"
-                f"<blockquote>◈ <b>Genres:</b> <i>{genres}</i>\n"
-                f"◈ <b>Status:</b> <i>{status}</i>\n"
-                f"◈ <b>Total Chapters:</b> <i>{total_ch}</i>\n\n"
-                f"◈ <b>Synopsis:</b> <i>{synopsis}</i></blockquote>\n\n"
-                f"<blockquote>✦ ›› <b>READ ALL CHAPTERS BELOW ❞</b></blockquote>"
+                f"<b>≡ {title}</b>\n"
+                f"⌇ <b>sᴛᴀᴛᴜs:</b> {status}\n"
+                f"⌇ <b>ᴄʜᴀᴘᴛᴇʀs:</b> {total_ch}\n"
+                f"{genre_line}\n"
+                f"▔▔▔▔▔▔▔▔▔▔\n"
+                f"<b>⎔ sʏɴᴏᴘsɪs</b>\n"
+                f"⌘ <i>{synopsis}</i>\n\n"
+                f"▔▔▔▔▔▔▔▔▔▔\n"
+                f"{hashtag_line}"
             )
 
             me = await self.telegram.app.get_me()
@@ -544,18 +551,46 @@ class MangaDexBot:
             master_link = f"https://t.me/{bot_username}?start=manga_{encoded_id}"
 
             keyboard = InlineKeyboardMarkup([
-                [InlineKeyboardButton("◈ Read Chapters", url=master_link)]
+                [InlineKeyboardButton("◈ ʀᴇᴀᴅ ᴄʜᴀᴘᴛᴇʀs", url=master_link)]
             ])
 
+            final_photo = banner_file_id
+            temp_cover_path = None
+            cover_url = info.get('cover_url')
+
+            if not final_photo and cover_url:
+                try:
+                    safe_id = re.sub(r'[^a-zA-Z0-9]', '', str(manga_id))[:20]
+                    temp_cover_path = self.download_dir / f"auto_banner_{safe_id}.jpg"
+                    source_headers = getattr(api_instance, 'headers', None)
+                    async with Downloader(self.Config) as downloader:
+                        ok = await downloader.download_cover(cover_url, temp_cover_path, headers=source_headers)
+                        if ok and temp_cover_path.exists():
+                            final_photo = str(temp_cover_path)
+                except Exception as e:
+                    logger.error(f"Auto-banner download failed: {e}")
+
             if self.upload_channel_id:
-                await self.telegram.app.send_photo(
-                    chat_id=self.upload_channel_id,
-                    photo=banner_file_id,
-                    caption=caption,
-                    reply_markup=keyboard,
-                    parse_mode=enums.ParseMode.HTML
-                )
+                if final_photo:
+                    await self.telegram.app.send_photo(
+                        chat_id=self.upload_channel_id,
+                        photo=final_photo,
+                        caption=caption,
+                        reply_markup=keyboard,
+                        parse_mode=enums.ParseMode.HTML
+                    )
+                else:
+                    await self.telegram.app.send_message(
+                        chat_id=self.upload_channel_id,
+                        text=caption,
+                        reply_markup=keyboard,
+                        parse_mode=enums.ParseMode.HTML,
+                        disable_web_page_preview=True
+                    )
                 logger.info(f"◈ Successfully posted {title} to Main Channel ({self.upload_channel_id})!")
+
+            if temp_cover_path and temp_cover_path.exists():
+                temp_cover_path.unlink(missing_ok=True)
 
             await self.db_master.remove_from_queue(doc_id)
             return True
