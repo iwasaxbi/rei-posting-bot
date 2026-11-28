@@ -119,6 +119,32 @@ def _build_lock_buttons(bot_username):
         [InlineKeyboardButton("✓ I've Shared, Unlock", callback_data="confirm_share_unlock")]
     ])
 
+async def _send_post_delete_notice(client, chat_id: int, payload: str):
+    bot_info = await client.get_me()
+    refetch_url = f"https://t.me/{bot_info.username}?start={payload}"
+    text = (
+        "╭─〔 <b>Message Deleted</b> 〕─╮\n"
+        "╰───────────────╯\n\n"
+        "<blockquote>◈ <i>Previous files were auto-deleted.</i>\n"
+        "➤ <i>Tap <b>Get Files</b> below to fetch them again, or close this message.</i> ❞</blockquote>"
+    )
+    keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("◈ Get Files", url=refetch_url),
+            InlineKeyboardButton("⬡ Close", callback_data="close_notice")
+        ]
+    ])
+    try:
+        await client.send_message(
+            chat_id=chat_id,
+            text=text,
+            reply_markup=keyboard,
+            parse_mode=enums.ParseMode.HTML,
+            disable_web_page_preview=True
+        )
+    except Exception as e:
+        logger.error(f"Failed sending post-delete notice: {e}")
+
 # ==========================================
 # ◈ COMMANDS & CALLBACKS
 # ==========================================
@@ -130,15 +156,9 @@ async def start_msg(client, message):
         missing = await check_fsub(client, message.from_user.id)
         if missing:
             buttons = []
-            temp_row = []
-            
             for i, ch in enumerate(missing, start=1):
-                temp_row.append(InlineKeyboardButton(f"✦ Channel {i}", url=ch['url']))
-                if len(temp_row) == 2:
-                    buttons.append(temp_row)
-                    temp_row = []
-            if temp_row:
-                buttons.append(temp_row)
+                label = "✦ Request to Join" if len(missing) == 1 else f"✦ Request to Join {i}"
+                buttons.append([InlineKeyboardButton(label, url=ch['url'])])
 
             if len(message.command) > 1:
                 deep_link = message.command[1]
@@ -150,21 +170,17 @@ async def start_msg(client, message):
             else:
                 buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", callback_data="fv_none")])
 
-            fsub_pic = await _get_menu_photo("fsub")
-            fsub_caption = (
-                f"╭─〔 <b>Access Restricted 🔒</b> 〕─╮\n"
-                f"╰───────────────╯\n\n"
-                f"<blockquote>◈ <i>To prevent spam and keep the bot fast, please join our official updates channels.</i></blockquote>\n\n"
-                f"<b>How to Unlock:</b>\n"
-                f"<blockquote>➤ Join the channels linked below.\n"
-                f"➤ Tap <b>Continue</b> to verify.</blockquote>"
+            fsub_text = (
+                "╭─〔 <b>Access Required</b> 〕─╮\n"
+                "╰───────────────╯\n\n"
+                "<blockquote>◈ <i>Here is your link! Click below to proceed.</i> ❞</blockquote>"
             )
             
-            await message.reply_photo(
-                photo=fsub_pic,
-                caption=fsub_caption,
+            await message.reply_text(
+                text=fsub_text,
                 reply_markup=InlineKeyboardMarkup(buttons),
-                parse_mode=enums.ParseMode.HTML
+                parse_mode=enums.ParseMode.HTML,
+                disable_web_page_preview=True
             )
             return
 
@@ -248,15 +264,16 @@ async def start_msg(client, message):
                         )
                         
                         # ◈ THE AUTO DELETE TASK ◈
-                        async def auto_delete_task(m1, m2):
+                        async def auto_delete_task(m1, m2, cid, pl):
                             await asyncio.sleep(300) # 5 Minutes
-                            try:
-                                await m1.delete()
-                                await m2.delete()
-                            except Exception:
-                                pass
+                            for m in (m1, m2):
+                                try:
+                                    await m.delete()
+                                except Exception:
+                                    pass
+                            await _send_post_delete_notice(client, cid, pl)
                         
-                        asyncio.create_task(auto_delete_task(sent_msg, alert_msg))
+                        asyncio.create_task(auto_delete_task(sent_msg, alert_msg, message.chat.id, payload))
                         
                     except Exception as e:
                         logger.error(f"Failed sending structural file {file_id}: {e}")
@@ -392,15 +409,16 @@ async def start_msg(client, message):
                         sent_messages.append(alert_msg)
 
                         # ◈ THE BATCH AUTO DELETE TASK ◈
-                        async def batch_auto_delete(msgs):
+                        async def batch_auto_delete(msgs, cid, pl):
                             await asyncio.sleep(300) # 5 Minutes
                             for m in msgs:
                                 try:
                                     await m.delete()
                                 except Exception:
                                     pass
+                            await _send_post_delete_notice(client, cid, pl)
                         
-                        asyncio.create_task(batch_auto_delete(sent_messages))
+                        asyncio.create_task(batch_auto_delete(sent_messages, message.chat.id, payload))
                     else:
                          await status.edit_text("❌ Could not send files.")
                     return
@@ -535,3 +553,12 @@ async def fsub_verify_cb(client, callback_query):
     except Exception as e:
         logger.error(f"FSub verify error: {e}")
         await callback_query.answer("Something went wrong, please send /start again.", show_alert=True)
+
+
+@Client.on_callback_query(filters.regex("^close_notice$"))
+async def close_notice_cb(client, callback_query):
+    try:
+        await callback_query.message.delete()
+    except Exception:
+        pass
+    await callback_query.answer()
