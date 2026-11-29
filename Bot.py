@@ -3,6 +3,7 @@ import os
 # Fix for ModuleNotFoundError: Tell Python to search for modules in the current directory
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
+import html
 import json
 import asyncio
 import shutil
@@ -32,6 +33,7 @@ from Plugins.Sites.hentai20 import Hentai20API
 from Plugins.uploading import PyrogramHandler
 from Plugins.commands_menu import setup_bot_commands
 from Plugins.Post_Maker import create_manga_collage, encode_payload
+from Plugins.banner_gen import generate_dual_banner
 from database.database import *
 
 logging.basicConfig(
@@ -424,6 +426,8 @@ class MangaDexBot:
             return False
             
         self.processing = True
+        temp_cover_path = None
+        banner_bio = None
         try:
             manga_link = item.get("manga_link", "")
             banner_file_id = item.get("banner_file_id")
@@ -486,12 +490,12 @@ class MangaDexBot:
                 return False
 
             title = info.get('title', 'Unknown Title')
-            raw_synopsis = info.get('description', '').strip()
-            synopsis = (raw_synopsis[:350] + "...") if len(raw_synopsis) > 350 else (raw_synopsis or "No synopsis available for this manga.")
-            
+            raw_synopsis = (info.get('description') or '').strip()
             raw_genres = info.get('genres', [])
-            genres = ", ".join(raw_genres) if raw_genres else "Uncategorized"
-            status = info.get('status', 'Ongoing')
+            genres = ", ".join(raw_genres) if isinstance(raw_genres, list) and raw_genres else (str(raw_genres) if raw_genres else "Uncategorized")
+            status = info.get('status', 'Ongoing') or 'Ongoing'
+            manga_type = info.get('type', 'Manhwa') or 'Manhwa'
+            rating = info.get('rating')
 
             if chapters_list:
                 logger.info(f"◈ Found {len(chapters_list)} chapters. Sorting mathematically...")
@@ -526,24 +530,39 @@ class MangaDexBot:
             else:
                 logger.warning("◈ No chapters found to vault!")
 
-            # ◈ CLEAN SEARCH-FRIENDLY UI + AUTO-BANNER ◈
+            # ◈ CLEAN MAIN CHANNEL CAPTION (HTML, <= 1000 chars) ◈
             total_ch = len(chapters_list) if chapters_list else 0
 
-            clean_tag = re.sub(r'[^a-zA-Z0-9]', '', title)
-            hashtag_line = f"#{clean_tag} #Manhwa #ManhwaFlix" if clean_tag else "#Manhwa #ManhwaFlix"
-            genre_line = f"⌇ <b>ɢᴇɴʀᴇs:</b> {genres}\n" if genres and genres.lower() != "uncategorized" else ""
+            safe_title = html.escape(str(title))
+            safe_type = html.escape(str(manga_type))
+            safe_status = html.escape(str(status))
+            safe_genres = html.escape(str(genres))
 
-            caption = (
-                f"<b>≡ {title}</b>\n"
-                f"⌇ <b>sᴛᴀᴛᴜs:</b> {status}\n"
-                f"⌇ <b>ᴄʜᴀᴘᴛᴇʀs:</b> {total_ch}\n"
-                f"{genre_line}\n"
-                f"▔▔▔▔▔▔▔▔▔▔\n"
-                f"<b>⎔ sʏɴᴏᴘsɪs</b>\n"
-                f"⌘ <i>{synopsis}</i>\n\n"
-                f"▔▔▔▔▔▔▔▔▔▔\n"
-                f"{hashtag_line}"
-            )
+            header_block = f"<blockquote><b>{safe_title}</b></blockquote>\n\n"
+            meta_lines = [f"›› <b>ᴛʏᴘᴇ:</b> {safe_type}"]
+            if rating:
+                meta_lines.append(f"›› <b>ʀᴀᴛɪɴɢ:</b> {html.escape(str(rating))}")
+            meta_lines.append(f"›› <b>ᴄʜᴀᴘᴛᴇʀs:</b> {total_ch}")
+            meta_lines.append(f"›› <b>sᴛᴀᴛᴜs:</b> {safe_status}")
+            if genres and genres.lower() != "uncategorized":
+                meta_lines.append(f"›› <b>ɢᴇɴʀᴇs:</b> {safe_genres}")
+
+            meta_block = "\n".join(meta_lines) + "\n\n"
+            footer_block = "\n<blockquote>» ᴘᴏᴡᴇʀᴇᴅ ʙʏ: ᴍᴀɴʜᴡᴀ ꜰʟɪx</blockquote>"
+
+            synopsis_wrapper_overhead = len("<blockquote expandable></blockquote>\n")
+            max_syn_budget = max(80, 1000 - len(header_block) - len(meta_block) - len(footer_block) - synopsis_wrapper_overhead)
+            clean_syn_text = raw_synopsis or "No synopsis available for this title."
+            if len(clean_syn_text) > max_syn_budget:
+                clean_syn_text = clean_syn_text[: max_syn_budget - 3].rstrip() + "..."
+            safe_synopsis = html.escape(clean_syn_text)
+
+            # Re-verify after HTML escaping so caption never exceeds 1000 chars
+            if len(safe_synopsis) > max_syn_budget:
+                safe_synopsis = safe_synopsis[: max_syn_budget - 3].rstrip() + "..."
+
+            synopsis_block = f"<blockquote expandable>{safe_synopsis}</blockquote>\n"
+            caption = f"{header_block}{meta_block}{synopsis_block}{footer_block}"
 
             me = await self.telegram.app.get_me()
             bot_username = me.username
@@ -551,14 +570,14 @@ class MangaDexBot:
             master_link = f"https://t.me/{bot_username}?start=manga_{encoded_id}"
 
             keyboard = InlineKeyboardMarkup([
-                [InlineKeyboardButton("◈ ʀᴇᴀᴅ ᴄʜᴀᴘᴛᴇʀs", url=master_link)]
+                [InlineKeyboardButton("• CLICK HERE TO READ •", url=master_link)]
             ])
 
-            final_photo = banner_file_id
-            temp_cover_path = None
+            # ◈ AUTO-GENERATED DUAL-PANEL BANNER (with clean fallback) ◈
+            final_photo = None
             cover_url = info.get('cover_url')
 
-            if not final_photo and cover_url:
+            if cover_url:
                 try:
                     safe_id = re.sub(r'[^a-zA-Z0-9]', '', str(manga_id))[:20]
                     temp_cover_path = self.download_dir / f"auto_banner_{safe_id}.jpg"
@@ -566,9 +585,18 @@ class MangaDexBot:
                     async with Downloader(self.Config) as downloader:
                         ok = await downloader.download_cover(cover_url, temp_cover_path, headers=source_headers)
                         if ok and temp_cover_path.exists():
-                            final_photo = str(temp_cover_path)
+                            banner_bio = await generate_dual_banner(
+                                str(temp_cover_path), title, genres, raw_synopsis
+                            )
+                            if banner_bio:
+                                final_photo = banner_bio
+                            else:
+                                final_photo = str(temp_cover_path)
                 except Exception as e:
-                    logger.error(f"Auto-banner download failed: {e}")
+                    logger.error(f"Auto-banner generation failed: {e}")
+
+            if not final_photo and banner_file_id:
+                final_photo = banner_file_id
 
             if self.upload_channel_id:
                 if final_photo:
@@ -589,9 +617,6 @@ class MangaDexBot:
                     )
                 logger.info(f"◈ Successfully posted {title} to Main Channel ({self.upload_channel_id})!")
 
-            if temp_cover_path and temp_cover_path.exists():
-                temp_cover_path.unlink(missing_ok=True)
-
             await self.db_master.remove_from_queue(doc_id)
             return True
 
@@ -599,6 +624,13 @@ class MangaDexBot:
             logger.error(f"Queue processing error: {e}")
             return False
         finally:
+            if banner_bio:
+                try:
+                    banner_bio.close()
+                except Exception:
+                    pass
+            if temp_cover_path and temp_cover_path.exists():
+                temp_cover_path.unlink(missing_ok=True)
             self.processing = False
             await self.cleanup_downloads()
 
