@@ -1,15 +1,24 @@
 import asyncio
 import io
 import os
+import re
 import textwrap
-from typing import Optional, List
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+from typing import List, Optional
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-# 16:9 Canvas dimensions
+# 16:9 Editorial Dual-Panel Dimensions (45% Left Cover / 55% Right Info)
 CANVAS_W = 1280
 CANVAS_H = 720
-LEFT_W = 480
+LEFT_W = 576
 RIGHT_W = CANVAS_W - LEFT_W
+
+# Color Palette
+COLOR_ACCENT = (184, 90, 58, 255)      # Warm Terracotta / Rust
+COLOR_INK_DARK = (15, 18, 24, 255)     # Deep Charcoal / Black
+COLOR_INK_BODY = (38, 42, 50, 255)     # Clean Body Text
+COLOR_WHITE = (255, 255, 255, 245)
+COLOR_WHITE_SOFT = (240, 242, 245, 230)
+COLOR_BG_WASH = (232, 236, 242, 218)   # Soft Light Wash over Monochrome Cover
 
 FONT_BOLD_PATHS = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -34,8 +43,16 @@ def _load_font(paths: List[str], size: int) -> ImageFont.FreeTypeFont:
     return ImageFont.load_default()
 
 
+def _sanitize_text(text: str) -> str:
+    """Remove emojis/unsupported glyphs so Pillow never renders tofu boxes."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"[^\x20-\x7E\u2018\u2019\u201C\u201D\u2013\u2014]", "", text)
+    return " ".join(cleaned.split())
+
+
 def _wrap_text(text: str, max_chars: int, max_lines: int) -> List[str]:
-    clean = " ".join((text or "").split())
+    clean = _sanitize_text(text)
     if not clean:
         return []
     lines = textwrap.wrap(clean, width=max_chars)
@@ -58,112 +75,122 @@ def _build_banner_sync(
         with Image.open(cover_path) as raw_cover:
             cover = raw_cover.convert("RGB")
 
-        canvas = Image.new("RGBA", (CANVAS_W, CANVAS_H), (244, 246, 249, 255))
+        canvas = Image.new("RGBA", (CANVAS_W, CANVAS_H), (235, 238, 243, 255))
 
-        # --- RIGHT PANEL: Subtle faded cover background + light info card ---
+        # --- RIGHT PANEL: Crisp faded monochrome cover background ---
         bg_right = ImageOps.fit(cover, (RIGHT_W, CANVAS_H), method=Image.Resampling.LANCZOS)
-        bg_right = bg_right.filter(ImageFilter.GaussianBlur(radius=22)).convert("RGBA")
-        light_overlay = Image.new("RGBA", (RIGHT_W, CANVAS_H), (245, 247, 250, 224))
-        right_panel = Image.alpha_composite(bg_right, light_overlay)
+        bg_right = ImageOps.grayscale(bg_right).convert("RGBA")
+        wash = Image.new("RGBA", (RIGHT_W, CANVAS_H), COLOR_BG_WASH)
+        right_panel = Image.alpha_composite(bg_right, wash)
         canvas.paste(right_panel, (LEFT_W, 0))
 
-        # --- LEFT PANEL: Cleanly cropped cover + bottom watermark gradient ---
+        # --- LEFT PANEL: Full-bleed cover + bottom dark gradient ---
         left_panel = ImageOps.fit(cover, (LEFT_W, CANVAS_H), method=Image.Resampling.LANCZOS).convert("RGBA")
-
-        # Subtle bottom gradient for watermark legibility
-        grad_h = 110
+        grad_h = 165
         gradient = Image.new("RGBA", (LEFT_W, grad_h), (0, 0, 0, 0))
         grad_draw = ImageDraw.Draw(gradient)
         for y in range(grad_h):
-            alpha = int(175 * (y / grad_h))
-            grad_draw.line([(0, y), (LEFT_W, y)], fill=(10, 12, 18, alpha))
+            alpha = int(205 * ((y / grad_h) ** 1.25))
+            grad_draw.line([(0, y), (LEFT_W, y)], fill=(8, 10, 14, alpha))
         left_panel.alpha_composite(gradient, (0, CANVAS_H - grad_h))
-
         canvas.paste(left_panel, (0, 0))
 
-        # --- DRAW TYPOGRAPHY ---
         draw = ImageDraw.Draw(canvas)
 
-        font_brand_sm = _load_font(FONT_BOLD_PATHS, 18)
-        font_brand_top = _load_font(FONT_BOLD_PATHS, 20)
-        font_title = _load_font(FONT_BOLD_PATHS, 42)
-        font_label = _load_font(FONT_BOLD_PATHS, 18)
-        font_genre = _load_font(FONT_REG_PATHS, 22)
-        font_synopsis = _load_font(FONT_REG_PATHS, 23)
+        # Load Fonts
+        font_nav = _load_font(FONT_BOLD_PATHS, 17)
+        font_brand_top = _load_font(FONT_BOLD_PATHS, 19)
+        font_label = _load_font(FONT_BOLD_PATHS, 15)
+        font_title = _load_font(FONT_BOLD_PATHS, 44)
+        font_genre = _load_font(FONT_BOLD_PATHS, 19)
+        font_synopsis = _load_font(FONT_REG_PATHS, 19)
+        font_wm_sub = _load_font(FONT_BOLD_PATHS, 11)
+        font_wm_brand = _load_font(FONT_BOLD_PATHS, 23)
 
-        # Left bottom watermark: MANHWA FLIX
-        wm_text = "MANHWA FLIX"
-        wm_bbox = draw.textbbox((0, 0), wm_text, font=font_brand_sm)
-        wm_w = wm_bbox[2] - wm_bbox[0]
-        draw.text(
-            ((LEFT_W - wm_w) // 2, CANVAS_H - 42),
-            wm_text,
-            font=font_brand_sm,
-            fill=(255, 255, 255, 225),
-        )
+        # --- LEFT BOTTOM EDITORIAL LOCKUP ---
+        tagline_lines = [
+            "DISCOVER NEW MANGA, EXPLORE",
+            "EPIC MANHWAS, AND NEVER MISS",
+            "A CHAPTER OR RELEASE AGAIN.....",
+        ]
+        tagline_x = 88
+        tagline_y = CANVAS_H - 78
+        for i, t_line in enumerate(tagline_lines):
+            draw.text((tagline_x, tagline_y + i * 16), t_line, font=font_wm_sub, fill=COLOR_WHITE_SOFT)
 
-        # Subtle vertical divider between left and right panels
-        draw.line([(LEFT_W, 0), (LEFT_W, CANVAS_H)], fill=(210, 216, 226, 255), width=2)
+        divider_x = 326
+        draw.line([(divider_x, CANVAS_H - 80), (divider_x, CANVAS_H - 30)], fill=COLOR_WHITE, width=2)
 
-        # Right panel margins
-        pad_x = LEFT_W + 52
-        right_edge = CANVAS_W - 48
+        brand_x = divider_x + 16
+        draw.text((brand_x, CANVAS_H - 82), "MANHWA", font=font_wm_brand, fill=COLOR_WHITE)
+        draw.text((brand_x, CANVAS_H - 56), "FLIX", font=font_wm_brand, fill=COLOR_WHITE)
 
-        # Top-right branding
-        top_brand = "MANHWA FLIX"
-        tb_bbox = draw.textbbox((0, 0), top_brand, font=font_brand_top)
-        tb_w = tb_bbox[2] - tb_bbox[0]
-        draw.text(
-            (right_edge - tb_w, 34),
-            top_brand,
-            font=font_brand_top,
-            fill=(71, 85, 105, 230),
-        )
+        # --- RIGHT PANEL LAYOUT ---
+        pad_x = LEFT_W + 46
+        right_edge = CANVAS_W - 44
 
-        # Title (max 2 lines)
-        cursor_y = 92
-        title_lines = _wrap_text(title or "Unknown Title", max_chars=28, max_lines=2)
+        # Top Nav Bar (Left)
+        nav_items = ["Home", "Manga", "About", "Search"]
+        nav_x = pad_x
+        nav_y = 40
+        for item in nav_items:
+            draw.text((nav_x, nav_y), item, font=font_nav, fill=COLOR_INK_DARK)
+            bbox = draw.textbbox((0, 0), item, font=font_nav)
+            nav_x += (bbox[2] - bbox[0]) + 34
+
+        # Top Brand (Right): "MANHWA FLIX" (two-tone)
+        part_a = "MANHWA "
+        part_b = "FLIX"
+        w_a = draw.textbbox((0, 0), part_a, font=font_brand_top)[2]
+        w_b = draw.textbbox((0, 0), part_b, font=font_brand_top)[2]
+        brand_start_x = right_edge - (w_a + w_b)
+        draw.text((brand_start_x, nav_y - 1), part_a, font=font_brand_top, fill=COLOR_INK_DARK)
+        draw.text((brand_start_x + w_a, nav_y - 1), part_b, font=font_brand_top, fill=COLOR_ACCENT)
+
+        # Main Info Block
+        cursor_y = 185
+
+        # TITLE
+        draw.text((pad_x, cursor_y), "TITLE", font=font_label, fill=COLOR_ACCENT)
+        cursor_y += 24
+        title_lines = _wrap_text(title or "Unknown Title", max_chars=24, max_lines=2)
         for line in title_lines:
-            draw.text((pad_x, cursor_y), line, font=font_title, fill=(15, 23, 42, 255))
-            cursor_y += 54
+            draw.text((pad_x, cursor_y), line, font=font_title, fill=COLOR_INK_DARK)
+            cursor_y += 52
+        cursor_y += 14
 
-        # Accent divider bar
-        cursor_y += 12
-        draw.rounded_rectangle(
-            [(pad_x, cursor_y), (pad_x + 96, cursor_y + 5)],
-            radius=3,
-            fill=(37, 99, 235, 255),
-        )
-        cursor_y += 28
-
-        # Genres
-        clean_genres = (genres or "").strip()
-        if clean_genres and clean_genres.lower() != "uncategorized":
-            draw.text((pad_x, cursor_y), "GENRES", font=font_label, fill=(37, 99, 235, 255))
-            cursor_y += 28
-            genre_lines = _wrap_text(clean_genres, max_chars=52, max_lines=2)
+        # GENRES
+        clean_genres = _sanitize_text(genres).upper()
+        if clean_genres and clean_genres != "UNCATEGORIZED":
+            draw.text((pad_x, cursor_y), "GENRES", font=font_label, fill=COLOR_ACCENT)
+            cursor_y += 23
+            genre_lines = _wrap_text(clean_genres, max_chars=46, max_lines=2)
             for line in genre_lines:
-                draw.text((pad_x, cursor_y), line, font=font_genre, fill=(51, 65, 85, 255))
-                cursor_y += 30
-            cursor_y += 22
+                draw.text((pad_x, cursor_y), line, font=font_genre, fill=COLOR_INK_DARK)
+                cursor_y += 26
+            cursor_y += 18
 
-        # Synopsis preview
-        draw.text((pad_x, cursor_y), "SYNOPSIS", font=font_label, fill=(37, 99, 235, 255))
-        cursor_y += 30
+        # SYNOPSIS
+        draw.text((pad_x, cursor_y), "SYNOPSIS", font=font_label, fill=COLOR_ACCENT)
+        cursor_y += 24
         syn_lines = _wrap_text(
             synopsis or "No synopsis available for this title.",
-            max_chars=54,
-            max_lines=6,
+            max_chars=60,
+            max_lines=4,
         )
         for line in syn_lines:
-            if cursor_y > CANVAS_H - 55:
+            if cursor_y > CANVAS_H - 95:
                 break
-            draw.text((pad_x, cursor_y), line, font=font_synopsis, fill=(55, 65, 81, 255))
-            cursor_y += 33
+            draw.text((pad_x, cursor_y), line, font=font_synopsis, fill=COLOR_INK_BODY)
+            cursor_y += 27
+
+        # Bottom Horizontal Accent Line
+        line_y = min(cursor_y + 24, CANVAS_H - 65)
+        draw.line([(pad_x, line_y), (right_edge, line_y)], fill=COLOR_ACCENT, width=2)
 
         # Export to BytesIO (JPEG)
         output = io.BytesIO()
-        canvas.convert("RGB").save(output, format="JPEG", quality=90, optimize=True)
+        canvas.convert("RGB").save(output, format="JPEG", quality=92, optimize=True)
         output.seek(0)
         output.name = "banner.jpg"
         return output
