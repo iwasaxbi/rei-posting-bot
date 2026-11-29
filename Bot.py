@@ -548,7 +548,7 @@ class MangaDexBot:
                 meta_lines.append(f"›› <b>ɢᴇɴʀᴇs:</b> {safe_genres}")
 
             meta_block = "\n".join(meta_lines) + "\n\n"
-            footer_block = "\n<blockquote>» ᴘᴏᴡᴇʀᴇᴅ ʙʏ: ᴍᴀɴʜᴡᴀ ꜰʟɪx</blockquote>"
+            footer_block = '\n<blockquote><a href="https://t.me/axbimanhwa">» ᴘᴏᴡᴇʀᴇᴅ ʙʏ: ᴍᴀɴʜᴡᴀ ꜰʟɪx</a></blockquote>'
 
             synopsis_wrapper_overhead = len("<blockquote expandable></blockquote>\n")
             max_syn_budget = max(80, 1000 - len(header_block) - len(meta_block) - len(footer_block) - synopsis_wrapper_overhead)
