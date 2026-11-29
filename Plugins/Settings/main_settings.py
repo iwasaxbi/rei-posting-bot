@@ -406,15 +406,15 @@ async def batch_upload_start_cb(client, callback_query):
     
     text = (
         "<blockquote><b>◈ DROP & GO MODE : ON</b></blockquote>\n\n"
-        "<blockquote>Send your Banner Images one by one. "
-        "Include the Manga link in the <b>Caption</b>.\n\n"
+        "<blockquote>Send Manga links one by one (banner will be auto-generated), "
+        "or send a custom Banner Image with the Manga link in the <b>Caption</b>.\n\n"
         "<i>(Supported: MangaDex, Hentai20, MangaForest, WebCentral, Mangakakalot, AllManga)</i></blockquote>"
     )
     
     buttons = [[InlineKeyboardButton("⬡ Exit Setup", callback_data="admin_panel_2")]]
     await edit_msg_with_pic(callback_query.message, text, InlineKeyboardMarkup(buttons))
 
-@Client.on_message(filters.private & filters.photo & ~filters.command(["start", "help", "cancel"]), group=1)
+@Client.on_message(filters.private & (filters.photo | filters.text) & ~filters.command(["start", "help", "cancel"]), group=1)
 async def catch_batch_upload(client, message):
     user_id = message.from_user.id
     from Plugins.helper import user_states
@@ -422,32 +422,40 @@ async def catch_batch_upload(client, message):
     state_entry = user_states.get(user_id)
     if not isinstance(state_entry, dict) or state_entry.get("state") != "waiting_batch_upload":
         return 
-        
-    caption = message.caption
-    if not caption:
-        await message.reply_text("<b>◆ Error:</b> No link found in caption.", parse_mode=enums.ParseMode.HTML)
-        return
 
-    link = caption.strip().lower()
+    if message.photo:
+        raw_input = message.caption
+        file_id = message.photo.file_id
+        if not raw_input:
+            await message.reply_text("<b>◆ Error:</b> No link found in caption.", parse_mode=enums.ParseMode.HTML)
+            return
+    else:
+        raw_input = message.text
+        file_id = ""
+        if not raw_input:
+            return
+
+    manga_link = raw_input.strip()
+    link_lower = manga_link.lower()
     source = None
-    if "mangadex" in link: source = "mangadex"
-    elif "hentai20" in link: source = "hentai20"
-    elif "mangaforest" in link: source = "mangaforest"
-    elif "webcentral" in link: source = "webcentral"
-    elif "mangakakalot" in link: source = "mangakakalot"
-    elif "allmanga" in link: source = "allmanga"
+    if "mangadex" in link_lower: source = "mangadex"
+    elif "hentai20" in link_lower: source = "hentai20"
+    elif "mangaforest" in link_lower: source = "mangaforest"
+    elif "webcentral" in link_lower: source = "webcentral"
+    elif "mangakakalot" in link_lower: source = "mangakakalot"
+    elif "allmanga" in link_lower: source = "allmanga"
 
     if not source:
         await message.reply_text("<b>◆ Error:</b> Unsupported link source.", parse_mode=enums.ParseMode.HTML)
         return
 
-    file_id = message.photo.file_id
-    manga_link = caption.strip()
-    
     success = await Seishiro.add_to_queue(manga_link, file_id)
     
     if success:
-        await message.reply_text(f"<b>◈ Added to Queue</b>\n<blockquote>➤ Link: {manga_link}</blockquote>\n\n<i>Send next image or /cancel to exit.</i>", parse_mode=enums.ParseMode.HTML)
+        await message.reply_text(
+            f"<b>◈ Added to Queue</b>\n<blockquote>➤ Link: {manga_link}</blockquote>\n\n<i>Send next link/image or /cancel to exit.</i>",
+            parse_mode=enums.ParseMode.HTML
+        )
     else:
         await message.reply_text("<b>◆ Error:</b> Database save failed.", parse_mode=enums.ParseMode.HTML)
 
