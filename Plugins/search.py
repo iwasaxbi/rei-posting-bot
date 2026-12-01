@@ -45,6 +45,18 @@ except Exception as e:
     logger.error(f"Hentai20 binding error: {e}")
 
 try:
+    from Plugins.Sites.manhwa18 import Manhwa18API
+    SITES["Manhwa18"] = Manhwa18API
+except Exception as e:
+    logger.error(f"Manhwa18 binding error: {e}")
+
+try:
+    from Plugins.Sites.hentai18 import Hentai18API
+    SITES["Hentai18"] = Hentai18API
+except Exception as e:
+    logger.error(f"Hentai18 binding error: {e}")
+
+try:
     from Plugins.Sites.allmanga import AllMangaAPI
 #     SITES["AllManga"] = AllMangaAPI
 except Exception as e:
@@ -413,6 +425,7 @@ async def chapter_input_handler(client, message):
 
             async with api_class(Config) as api:
                 image_urls = await api.get_chapter_images(chapter['id'])
+                source_headers = getattr(api, 'headers', None)
 
             if not image_urls:
                 done += 1
@@ -429,11 +442,11 @@ async def chapter_input_handler(client, message):
                 cover_url = info.get('cover_url')
                 if cover_url:
                     thumb_path = tmp_path / "cover_thumb.jpg"
-                    thumb_ok = await downloader.download_cover(cover_url, thumb_path)
+                    thumb_ok = await downloader.download_cover(cover_url, thumb_path, headers=source_headers)
                     if not thumb_ok:
                         thumb_path = None
 
-                success = await downloader.download_images(image_urls, tmp_path)
+                success = await downloader.download_images(image_urls, tmp_path, headers=source_headers)
                 if not success:
                     done += 1
                     continue
@@ -552,6 +565,7 @@ async def dl_all_cb(client, callback_query):
 
             async with api_class(Config) as api:
                 image_urls = await api.get_chapter_images(chapter['id'])
+                source_headers = getattr(api, 'headers', None)
 
             if not image_urls:
                 done += 1
@@ -563,7 +577,7 @@ async def dl_all_cb(client, callback_query):
             output_file = None
             with tempfile.TemporaryDirectory() as tmp_dir:
                 tmp_path = Path(tmp_dir)
-                success = await downloader.download_images(image_urls, tmp_path)
+                success = await downloader.download_images(image_urls, tmp_path, headers=source_headers)
                 if not success:
                     done += 1
                     continue
@@ -642,6 +656,7 @@ async def dl_ask_cb(client, callback_query):
     try:
         async with api_class(Config) as api:
             image_urls = await api.get_chapter_images(chapter['id'])
+            source_headers = getattr(api, 'headers', None)
 
         if not image_urls:
             await status_msg.edit_text("no images found for this chapter.")
@@ -650,7 +665,7 @@ async def dl_ask_cb(client, callback_query):
         downloader = Downloader(Config)
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir)
-            success = await downloader.download_images(image_urls, tmp_path)
+            success = await downloader.download_images(image_urls, tmp_path, headers=source_headers)
             if not success:
                 await status_msg.edit_text("failed to download chapter images.")
                 return

@@ -30,6 +30,8 @@ from Plugins.Sites.mangaforest import MangaForestAPI
 from Plugins.Sites.mangakakalot import MangakakalotAPI
 from Plugins.Sites.allmanga import AllMangaAPI
 from Plugins.Sites.hentai20 import Hentai20API
+from Plugins.Sites.manhwa18 import Manhwa18API
+from Plugins.Sites.hentai18 import Hentai18API
 from Plugins.uploading import PyrogramHandler
 from Plugins.commands_menu import setup_bot_commands
 from Plugins.Post_Maker import create_manga_collage, encode_payload
@@ -215,6 +217,8 @@ class MangaDexBot:
         elif s_low == "mangakakalot": return MangakakalotAPI(self.Config)
         elif s_low == "allmanga": return AllMangaAPI(self.Config)
         elif s_low == "hentai20": return Hentai20API(self.Config)
+        elif s_low == "manhwa18": return Manhwa18API(self.Config)
+        elif s_low == "hentai18": return Hentai18API(self.Config)
         else: return MangaDexAPI(self.Config)
 
     async def process_chapter(self, chapter: dict, batch_mode: bool = False) -> bool:
@@ -466,6 +470,14 @@ class MangaDexBot:
             elif "allmanga" in link_lower:
                 source = "allmanga"
                 match = re.search(r"/manga/([^/]+)", manga_link)
+                if match: manga_id = match.group(1)
+            elif "manhwa18" in link_lower:
+                source = "manhwa18"
+                match = re.search(r"/manga/([^/?#]+)", manga_link)
+                if match: manga_id = match.group(1)
+            elif "hentai18" in link_lower:
+                source = "hentai18"
+                match = re.search(r"/read-hentai/([^/?#]+)", manga_link)
                 if match: manga_id = match.group(1)
 
             if not manga_id:
