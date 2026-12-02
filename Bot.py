@@ -679,6 +679,16 @@ class MangaDexBot:
         self.state = await self.load_state()
         self.manga_cache = await self.load_cache()
 
+        # ◈ Bind web server FIRST so Render sees the port open immediately
+        # on cold start, before the heavier Telegram/DB init below.
+        try:
+            app = web.AppRunner(await web_server())
+            await app.setup()
+            await web.TCPSite(app, "0.0.0.0", self.Config.PORT).start()
+            logger.info(f"Web Server started on port {self.Config.PORT}")
+        except Exception:
+            pass
+
         await self.telegram.initialize()
         
         try:
@@ -688,15 +698,7 @@ class MangaDexBot:
             pass
 
         await self.resolve_dynamic_config()
-        
-        try:
-            app = web.AppRunner(await web_server())
-            await app.setup()
-            await web.TCPSite(app, "0.0.0.0", self.Config.PORT).start()
-            logger.info(f"Web Server started on port {self.Config.PORT}")
-        except Exception:
-            pass
-            
+
         try:
             await self.telegram.send_notification("<b><blockquote>◈ SYSTEM ONLINE : SCHEDULER ACTIVE</blockquote></b>")
         except:

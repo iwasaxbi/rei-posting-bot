@@ -1,8 +1,3 @@
-# CantarellaBots
-# Don't Remove Credit
-# Telegram Channel @CantarellaBots
-# Support group @rexbotschat
-
 import re
 from pyrogram import Client, filters
 from pyrogram import ContinuePropagation
