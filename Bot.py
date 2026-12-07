@@ -338,8 +338,12 @@ class MangaDexBot:
                 
                 watermark = await self.db_master.get_watermark()
 
-                base_file = await asyncio.to_thread(
-                    downloader.create_chapter_file, 
+                # ◈ RENDER-FREE FIX: was asyncio.to_thread(downloader.create_chapter_file, ...)
+                # create_chapter_file_async() builds the PDF/CBZ in small
+                # batches with yields in between, instead of one long
+                # uninterrupted CPU burst — so /health stays responsive
+                # even while a big (200-300 page) chapter is being built.
+                base_file = await downloader.create_chapter_file_async(
                     chapter_dir, manga_title, chapter_num, chapter_title_str,
                     file_type, intro_path, outro_path, quality, watermark, password=pdf_password
                 )
