@@ -800,7 +800,7 @@ async def dlstart_cb(client, callback_query):
 # ◈ STANDALONE HD BANNER GENERATOR (/banner)
 # ==========================================
 
-from Plugins.banner_gen import generate_dual_banner
+from Plugins.banner_gen import generate_dual_banner, fetch_best_panels
 
 
 def _resolve_manga_link(url: str):
@@ -863,6 +863,7 @@ async def banner_command_handler(client, message):
         async with api_class(Config) as api:
             info = await api.get_manga_info(manga_id)
             source_headers = getattr(api, "headers", None)
+            panels = await fetch_best_panels(api, manga_id, max_panels=3) if info else []
 
         if not info or not info.get("cover_url"):
             await status_msg.edit_text("❌ Could not fetch manga info or cover image.")
@@ -887,6 +888,7 @@ async def banner_command_handler(client, message):
                 title=title,
                 genres=genres_str,
                 synopsis=synopsis,
+                panel_bytes_list=panels,
             )
 
         if not banner_buf:
