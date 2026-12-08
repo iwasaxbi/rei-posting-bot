@@ -2,38 +2,43 @@ import asyncio
 import io
 import os
 import re
-import textwrap
-from typing import List, Optional
+from functools import lru_cache
+from typing import List, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-# 16:9 Editorial Dual-Panel Dimensions (45% Left Cover / 55% Right Info)
-CANVAS_W = 1280
-CANVAS_H = 720
-LEFT_W = 576
+# 16:9 High-Res Editorial Split (60% Artwork / 40% Info)
+CANVAS_W = 1600
+CANVAS_H = 900
+LEFT_W = 960
 RIGHT_W = CANVAS_W - LEFT_W
 
-# Color Palette
-COLOR_ACCENT = (184, 90, 58, 255)      # Warm Terracotta / Rust
-COLOR_INK_DARK = (15, 18, 24, 255)     # Deep Charcoal / Black
-COLOR_INK_BODY = (38, 42, 50, 255)     # Clean Body Text
-COLOR_WHITE = (255, 255, 255, 245)
-COLOR_WHITE_SOFT = (240, 242, 245, 230)
-COLOR_BG_WASH = (232, 236, 242, 218)   # Soft Light Wash over Monochrome Cover
+# Editorial Color Palette
+COLOR_BG_LIGHT = (250, 250, 252, 255)
+COLOR_ACCENT = (216, 27, 96, 255)        # Crisp Editorial Crimson
+COLOR_ACCENT_SOFT = (216, 27, 96, 26)    # Soft Tint for Pills
+COLOR_INK_DARK = (18, 21, 28, 255)       # Deep Charcoal
+COLOR_INK_MUTED = (110, 116, 130, 255)   # Subtle Metadata Gray
+COLOR_DIVIDER = (228, 231, 238, 255)
+COLOR_DOT = (220, 224, 232, 255)
+COLOR_WHITE = (255, 255, 255, 255)
+COLOR_WHITE_SOFT = (240, 242, 246, 215)
 
-FONT_BOLD_PATHS = [
+FONT_BOLD_PATHS = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     "C:/Windows/Fonts/arialbd.ttf",
-]
+)
 
-FONT_REG_PATHS = [
+FONT_REG_PATHS = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     "C:/Windows/Fonts/arial.ttf",
-]
+)
 
 
-def _load_font(paths: List[str], size: int) -> ImageFont.FreeTypeFont:
+@lru_cache(maxsize=32)
+def _load_font(bold: bool, size: int) -> ImageFont.FreeTypeFont:
+    paths = FONT_BOLD_PATHS if bold else FONT_REG_PATHS
     for path in paths:
         if os.path.exists(path):
             try:
@@ -44,159 +49,253 @@ def _load_font(paths: List[str], size: int) -> ImageFont.FreeTypeFont:
 
 
 def _sanitize_text(text: str) -> str:
-    """Remove emojis/unsupported glyphs so Pillow never renders tofu boxes."""
+    """Strip emojis/unsupported glyphs so Pillow never renders tofu boxes."""
     if not text:
         return ""
     cleaned = re.sub(r"[^\x20-\x7E\u2018\u2019\u201C\u201D\u2013\u2014]", "", text)
     return " ".join(cleaned.split())
 
 
-def _wrap_text(text: str, max_chars: int, max_lines: int) -> List[str]:
-    clean = _sanitize_text(text)
-    if not clean:
+def _text_size(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.FreeTypeFont) -> Tuple[int, int]:
+    bbox = draw.textbbox((0, 0), text, font=font)
+    return bbox[2] - bbox[0], bbox[3] - bbox[1]
+
+
+def _wrap_by_width(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    max_width: int,
+    max_lines: int,
+) -> List[str]:
+    """Pixel-accurate word wrap with clean ellipsis truncation."""
+    words = text.split()
+    if not words:
         return []
-    lines = textwrap.wrap(clean, width=max_chars)
-    if len(lines) > max_lines:
-        lines = lines[:max_lines]
-        if len(lines[-1]) > max_chars - 3:
-            lines[-1] = lines[-1][: max_chars - 3].rstrip() + "..."
+
+    lines: List[str] = []
+    current = words[0]
+
+    for word in words[1:]:
+        candidate = f"{current} {word}"
+        if _text_size(draw, candidate, font)[0] <= max_width:
+            current = candidate
         else:
-            lines[-1] = lines[-1].rstrip(".") + "..."
+            lines.append(current)
+            current = word
+            if len(lines) == max_lines:
+                break
+
+    if len(lines) < max_lines:
+        lines.append(current)
+    else:
+        # Truncate last line with ellipsis if text overflowed
+        last = lines[-1]
+        while last and _text_size(draw, f"{last}...", font)[0] > max_width:
+            last = last[:-1].rstrip()
+        lines[-1] = f"{last}..." if last else "..."
+
     return lines
+
+
+def _fit_title(
+    draw: ImageDraw.ImageDraw,
+    title: str,
+    max_width: int,
+) -> Tuple[ImageFont.FreeTypeFont, List[str], int]:
+    """Select the largest clean title font size that fits within 3 lines."""
+    clean = (_sanitize_text(title) or "UNKNOWN TITLE").upper()
+    for size, line_h in ((56, 66), (48, 58), (40, 48)):
+        font = _load_font(bold=True, size=size)
+        lines = _wrap_by_width(draw, clean, font, max_width, max_lines=3)
+        if not lines[-1].endswith("...") or size == 40:
+            return font, lines, line_h
+    font = _load_font(bold=True, size=40)
+    return font, _wrap_by_width(draw, clean, font, max_width, max_lines=3), 48
+
+
+def _parse_genres(genres: str, limit: int = 3) -> List[str]:
+    clean = _sanitize_text(genres)
+    if not clean or clean.upper() == "UNCATEGORIZED":
+        return []
+    parts = [p.strip().upper() for p in re.split(r"[,|/•]+", clean) if p.strip()]
+    return parts[:limit]
+
+
+def _make_bottom_gradient(width: int, height: int, max_alpha: int = 190) -> Image.Image:
+    """Fast 1px-strip vertical gradient scaled horizontally (no per-row draw loops)."""
+    strip = Image.new("RGBA", (1, height))
+    pixels = [(10, 12, 18, int(max_alpha * ((y / max(height - 1, 1)) ** 1.4))) for y in range(height)]
+    strip.putdata(pixels)
+    gradient = strip.resize((width, height), resample=Image.Resampling.BILINEAR)
+    strip.close()
+    return gradient
 
 
 def _build_banner_sync(
     cover_path: str,
     title: str,
     genres: str,
-    synopsis: str,
+    synopsis: str,  # Kept for signature compatibility; omitted from layout for minimal aesthetic
 ) -> Optional[io.BytesIO]:
+    canvas = None
+    left_panel = None
+    gradient = None
+    rgb_out = None
+
     try:
         with Image.open(cover_path) as raw_cover:
             cover = raw_cover.convert("RGB")
+            # Upper-weighted crop keeps character faces framed cleanly
+            left_panel = ImageOps.fit(
+                cover,
+                (LEFT_W, CANVAS_H),
+                method=Image.Resampling.LANCZOS,
+                centering=(0.5, 0.25),
+            ).convert("RGBA")
+            cover.close()
 
-        canvas = Image.new("RGBA", (CANVAS_W, CANVAS_H), (235, 238, 243, 255))
+        canvas = Image.new("RGBA", (CANVAS_W, CANVAS_H), COLOR_BG_LIGHT)
 
-        # --- RIGHT PANEL: Crisp faded monochrome cover background ---
-        bg_right = ImageOps.fit(cover, (RIGHT_W, CANVAS_H), method=Image.Resampling.LANCZOS)
-        bg_right = ImageOps.grayscale(bg_right).convert("RGBA")
-        wash = Image.new("RGBA", (RIGHT_W, CANVAS_H), COLOR_BG_WASH)
-        right_panel = Image.alpha_composite(bg_right, wash)
-        canvas.paste(right_panel, (LEFT_W, 0))
-
-        # --- LEFT PANEL: Full-bleed cover + bottom dark gradient ---
-        left_panel = ImageOps.fit(cover, (LEFT_W, CANVAS_H), method=Image.Resampling.LANCZOS).convert("RGBA")
-        grad_h = 165
-        gradient = Image.new("RGBA", (LEFT_W, grad_h), (0, 0, 0, 0))
-        grad_draw = ImageDraw.Draw(gradient)
-        for y in range(grad_h):
-            alpha = int(205 * ((y / grad_h) ** 1.25))
-            grad_draw.line([(0, y), (LEFT_W, y)], fill=(8, 10, 14, alpha))
+        # --- LEFT PANEL (60%): Full-Bleed Artwork + Subtle Bottom Gradient ---
+        grad_h = 170
+        gradient = _make_bottom_gradient(LEFT_W, grad_h, max_alpha=185)
         left_panel.alpha_composite(gradient, (0, CANVAS_H - grad_h))
         canvas.paste(left_panel, (0, 0))
 
         draw = ImageDraw.Draw(canvas)
 
-        # Load Fonts
-        font_nav = _load_font(FONT_BOLD_PATHS, 17)
-        font_brand_top = _load_font(FONT_BOLD_PATHS, 19)
-        font_label = _load_font(FONT_BOLD_PATHS, 15)
-        font_title = _load_font(FONT_BOLD_PATHS, 44)
-        font_genre = _load_font(FONT_BOLD_PATHS, 19)
-        font_synopsis = _load_font(FONT_REG_PATHS, 19)
-        font_wm_sub = _load_font(FONT_BOLD_PATHS, 11)
-        font_wm_brand = _load_font(FONT_BOLD_PATHS, 23)
+        # Subtle vertical accent seam between artwork and editorial panel
+        draw.rectangle([(LEFT_W, 0), (LEFT_W + 4, CANVAS_H)], fill=COLOR_ACCENT)
 
-        # --- LEFT BOTTOM EDITORIAL LOCKUP ---
-        tagline_lines = [
-            "DISCOVER NEW MANGA, EXPLORE",
-            "EPIC MANHWAS, AND NEVER MISS",
-            "A CHAPTER OR RELEASE AGAIN.....",
-        ]
-        tagline_x = 88
-        tagline_y = CANVAS_H - 78
-        for i, t_line in enumerate(tagline_lines):
-            draw.text((tagline_x, tagline_y + i * 16), t_line, font=font_wm_sub, fill=COLOR_WHITE_SOFT)
+        # Minimal bottom-left watermark on artwork
+        font_wm = _load_font(bold=True, size=20)
+        draw.line([(44, CANVAS_H - 64), (44, CANVAS_H - 36)], fill=COLOR_ACCENT, width=4)
+        draw.text((60, CANVAS_H - 62), "MANHWA FLIX", font=font_wm, fill=COLOR_WHITE_SOFT)
 
-        divider_x = 326
-        draw.line([(divider_x, CANVAS_H - 80), (divider_x, CANVAS_H - 30)], fill=COLOR_WHITE, width=2)
+        # --- RIGHT PANEL (40%): Clean Editorial Info Surface ---
+        pad_x = LEFT_W + 56
+        right_edge = CANVAS_W - 52
+        content_w = right_edge - pad_x
 
-        brand_x = divider_x + 16
-        draw.text((brand_x, CANVAS_H - 82), "MANHWA", font=font_wm_brand, fill=COLOR_WHITE)
-        draw.text((brand_x, CANVAS_H - 56), "FLIX", font=font_wm_brand, fill=COLOR_WHITE)
+        # Subtle decorative dot-grid in top-right corner
+        for row in range(4):
+            for col in range(5):
+                dx = right_edge - 70 + col * 16
+                dy = 48 + row * 16
+                draw.ellipse([(dx, dy), (dx + 4, dy + 4)], fill=COLOR_DOT)
 
-        # --- RIGHT PANEL LAYOUT ---
-        pad_x = LEFT_W + 46
-        right_edge = CANVAS_W - 44
+        # Top Brand Lockup
+        font_brand = _load_font(bold=True, size=22)
+        part_a, part_b = "MANHWA ", "FLIX"
+        w_a, _ = _text_size(draw, part_a, font_brand)
+        draw.text((pad_x, 54), part_a, font=font_brand, fill=COLOR_INK_DARK)
+        draw.text((pad_x + w_a, 54), part_b, font=font_brand, fill=COLOR_ACCENT)
+        draw.line([(pad_x, 96), (pad_x + 56, 96)], fill=COLOR_ACCENT, width=3)
 
-        # Top Nav Bar (Left)
-        nav_items = ["Home", "Manga", "About", "Search"]
-        nav_x = pad_x
-        nav_y = 40
-        for item in nav_items:
-            draw.text((nav_x, nav_y), item, font=font_nav, fill=COLOR_INK_DARK)
-            bbox = draw.textbbox((0, 0), item, font=font_nav)
-            nav_x += (bbox[2] - bbox[0]) + 34
+        # Main Centered Editorial Block
+        cursor_y = 225
 
-        # Top Brand (Right): "MANHWA FLIX" (two-tone)
-        part_a = "MANHWA "
-        part_b = "FLIX"
-        w_a = draw.textbbox((0, 0), part_a, font=font_brand_top)[2]
-        w_b = draw.textbbox((0, 0), part_b, font=font_brand_top)[2]
-        brand_start_x = right_edge - (w_a + w_b)
-        draw.text((brand_start_x, nav_y - 1), part_a, font=font_brand_top, fill=COLOR_INK_DARK)
-        draw.text((brand_start_x + w_a, nav_y - 1), part_b, font=font_brand_top, fill=COLOR_ACCENT)
+        # Eyebrow Tag
+        font_eyebrow = _load_font(bold=True, size=15)
+        draw.text((pad_x, cursor_y), "FEATURED SERIES", font=font_eyebrow, fill=COLOR_ACCENT)
+        cursor_y += 34
 
-        # Main Info Block
-        cursor_y = 185
-
-        # TITLE
-        draw.text((pad_x, cursor_y), "TITLE", font=font_label, fill=COLOR_ACCENT)
-        cursor_y += 24
-        title_lines = _wrap_text(title or "Unknown Title", max_chars=24, max_lines=2)
+        # Bold Auto-Scaled Title
+        font_title, title_lines, line_h = _fit_title(draw, title, content_w)
         for line in title_lines:
             draw.text((pad_x, cursor_y), line, font=font_title, fill=COLOR_INK_DARK)
-            cursor_y += 52
-        cursor_y += 14
+            cursor_y += line_h
+        cursor_y += 28
 
-        # GENRES
-        clean_genres = _sanitize_text(genres).upper()
-        if clean_genres and clean_genres != "UNCATEGORIZED":
-            draw.text((pad_x, cursor_y), "GENRES", font=font_label, fill=COLOR_ACCENT)
-            cursor_y += 23
-            genre_lines = _wrap_text(clean_genres, max_chars=46, max_lines=2)
-            for line in genre_lines:
-                draw.text((pad_x, cursor_y), line, font=font_genre, fill=COLOR_INK_DARK)
-                cursor_y += 26
-            cursor_y += 18
+        # Compact Genre Pills
+        genre_list = _parse_genres(genres, limit=3)
+        if genre_list:
+            font_pill = _load_font(bold=True, size=15)
+            pill_x = pad_x
+            pill_y = cursor_y
+            pill_h = 36
+            pad_h = 18
 
-        # SYNOPSIS
-        draw.text((pad_x, cursor_y), "SYNOPSIS", font=font_label, fill=COLOR_ACCENT)
-        cursor_y += 24
-        syn_lines = _wrap_text(
-            synopsis or "No synopsis available for this title.",
-            max_chars=60,
-            max_lines=4,
+            for g in genre_list:
+                tw, th = _text_size(draw, g, font_pill)
+                pill_w = tw + pad_h * 2
+                if pill_x + pill_w > right_edge:
+                    pill_x = pad_x
+                    pill_y += pill_h + 12
+
+                draw.rounded_rectangle(
+                    [(pill_x, pill_y), (pill_x + pill_w, pill_y + pill_h)],
+                    radius=18,
+                    fill=COLOR_ACCENT_SOFT,
+                    outline=COLOR_ACCENT,
+                    width=1,
+                )
+                draw.text(
+                    (pill_x + pad_h, pill_y + (pill_h - th) // 2 - 2),
+                    g,
+                    font=font_pill,
+                    fill=COLOR_ACCENT,
+                )
+                pill_x += pill_w + 12
+
+            cursor_y = pill_y + pill_h + 44
+        else:
+            cursor_y += 16
+
+        # Crisp CTA Pill ("READ NOW")
+        font_cta = _load_font(bold=True, size=18)
+        cta_text = "READ NOW"
+        cta_w, cta_h = 200, 56
+        cta_y = min(cursor_y, CANVAS_H - 165)
+
+        draw.rounded_rectangle(
+            [(pad_x, cta_y), (pad_x + cta_w, cta_y + cta_h)],
+            radius=28,
+            fill=COLOR_INK_DARK,
         )
-        for line in syn_lines:
-            if cursor_y > CANVAS_H - 95:
-                break
-            draw.text((pad_x, cursor_y), line, font=font_synopsis, fill=COLOR_INK_BODY)
-            cursor_y += 27
+        tw, th = _text_size(draw, cta_text, font_cta)
+        draw.text(
+            (pad_x + (cta_w - tw) // 2, cta_y + (cta_h - th) // 2 - 2),
+            cta_text,
+            font=font_cta,
+            fill=COLOR_WHITE,
+        )
 
-        # Bottom Horizontal Accent Line
-        line_y = min(cursor_y + 24, CANVAS_H - 65)
-        draw.line([(pad_x, line_y), (right_edge, line_y)], fill=COLOR_ACCENT, width=2)
+        # Accent Circle Badge beside CTA
+        badge_x = pad_x + cta_w + 16
+        draw.ellipse([(badge_x, cta_y), (badge_x + cta_h, cta_y + cta_h)], fill=COLOR_ACCENT)
+        arrow_w, arrow_h = _text_size(draw, ">", font_cta)
+        draw.text(
+            (badge_x + (cta_h - arrow_w) // 2, cta_y + (cta_h - arrow_h) // 2 - 2),
+            ">",
+            font=font_cta,
+            fill=COLOR_WHITE,
+        )
 
-        # Export to BytesIO (JPEG)
+        # Minimal Bottom Footer
+        draw.line([(pad_x, CANVAS_H - 86), (right_edge, CANVAS_H - 86)], fill=COLOR_DIVIDER, width=2)
+        font_footer = _load_font(bold=True, size=14)
+        draw.text((pad_x, CANVAS_H - 64), "MANHWA FLIX  |  LATEST RELEASE", font=font_footer, fill=COLOR_INK_MUTED)
+
+        # Crisp JPEG Export (subsampling=0 prevents color/text blur)
         output = io.BytesIO()
-        canvas.convert("RGB").save(output, format="JPEG", quality=92, optimize=True)
+        rgb_out = canvas.convert("RGB")
+        rgb_out.save(output, format="JPEG", quality=92, subsampling=0, optimize=True)
         output.seek(0)
         output.name = "banner.jpg"
         return output
 
     except Exception:
         return None
+
+    finally:
+        for img in (rgb_out, gradient, left_panel, canvas):
+            if img is not None:
+                try:
+                    img.close()
+                except Exception:
+                    pass
 
 
 async def generate_dual_banner(
