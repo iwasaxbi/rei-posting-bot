@@ -1,42 +1,37 @@
 import logging
 import asyncio
-import shutil
 import re
 import tempfile
-import os
 import gc
 from pathlib import Path
+from typing import Optional
+from PIL import Image, ImageOps
 
 from pyrogram import Client, filters, enums
 from pyrogram.types import (
     InlineKeyboardMarkup, InlineKeyboardButton,
-    InlineQueryResultPhoto, InputMediaPhoto 
+    InlineQueryResultPhoto
 )
 from config import Config
 from Plugins.downloading import Downloader
 from database.database import Seishiro
 from Plugins.helper import (
-    edit_msg_with_pic, edit_msg_with_cover, get_styled_text,
     user_states, user_data, WAITING_CHAPTER_INPUT, check_share_gate
 )
 
 logger = logging.getLogger(__name__)
 
+PDF_CAPTION = "𝗠𝗔𝗜𝗡 𝗖𝗛𝗔𝗡𝗡𝗘𝗟 : @ManhwaFlixHub"
+MAX_THUMB_BYTES = 200 * 1024
+
 # Base Registry
 SITES = {}
 
-# Dynamic Fallback Scraper Loader Engine
 try:
     from Plugins.Sites.mangadex import MangaDexAPI
     SITES["MangaDex"] = MangaDexAPI
 except Exception as e:
     logger.error(f"MangaDex binding error: {e}")
-
-try:
-    from Plugins.Sites.mangaforest import MangaForestAPI
-#     SITES["MangaForest"] = MangaForestAPI
-except Exception as e:
-    logger.error(f"MangaForest binding error: {e}")
 
 try:
     from Plugins.Sites.hentai20 import Hentai20API
@@ -56,20 +51,14 @@ try:
 except Exception as e:
     logger.error(f"Hentai18 binding error: {e}")
 
-try:
-    from Plugins.Sites.allmanga import AllMangaAPI
-#     SITES["AllManga"] = AllMangaAPI
-except Exception as e:
-    logger.error(f"AllManga binding error: {e}")
-
-try:
-    from Plugins.Sites.mangakakalot import MangakakalotAPI
-#     SITES["Mangakakalot"] = MangakakalotAPI
-except Exception as e:
-    logger.error(f"Mangakakalot binding error: {e}")
 
 def get_api_class(source):
     return SITES.get(source)
+
+
+async def _is_admin_user(user_id: int) -> bool:
+    return (user_id == Config.USER_ID) or bool(await Seishiro.is_admin(user_id))
+
 
 async def _send_lock_message(client, user_id):
     from Plugins.start import _build_lock_caption, _build_lock_buttons
@@ -81,21 +70,147 @@ async def _send_lock_message(client, user_id):
         parse_mode=enums.ParseMode.HTML
     )
 
+
+def _chapter_sort_key(ch: dict) -> float:
+    try:
+        nums = re.findall(r'\d+\.?\d*', str(ch.get('chapter', '0')))
+        return float(nums[0]) if nums else 0.0
+    except Exception:
+        return 0.0
+
+
+def _format_clean_filename(manga_title: str, chapter_num: str, ext: str = ".pdf") -> str:
+    clean_chap = re.sub(r'[^0-9A-Za-z._-]+', '', str(chapter_num or '0')).strip() or "0"
+    clean_title = re.sub(r'\[[^\]]*\]', '', str(manga_title or 'Unknown'))
+    clean_title = re.sub(r'@\S+', '', clean_title)
+    clean_title = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', '', clean_title)
+    clean_title = " ".join(clean_title.split()).strip(" .-_") or "Unknown"
+
+    prefix = f"[Ch-{clean_chap}] "
+    max_title_len = max(20, 140 - len(prefix) - len(ext))
+    clean_title = clean_title[:max_title_len].rstrip(" .-_")
+    return f"{prefix}{clean_title}{ext}"
+
+
+def _build_cover_thumb(cover_path: Path, out_path: Path) -> Optional[Path]:
+    if not cover_path or not cover_path.exists():
+        return None
+    fitted = None
+    try:
+        with Image.open(cover_path) as raw:
+            if raw.mode in ("RGBA", "LA") or (raw.mode == "P" and "transparency" in raw.info):
+                rgba = raw.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                rgba.close()
+                rgb = bg
+            else:
+                rgb = raw.convert("RGB")
+
+            fitted = ImageOps.fit(rgb, (320, 320), method=Image.Resampling.LANCZOS, centering=(0.5, 0.25))
+            if rgb is not raw:
+                rgb.close()
+
+            for q in (90, 82, 74, 65, 55):
+                fitted.save(out_path, "JPEG", quality=q, optimize=True)
+                if out_path.exists() and out_path.stat().st_size <= MAX_THUMB_BYTES:
+                    break
+        return out_path if out_path.exists() else None
+    except Exception as e:
+        logger.warning(f"Cover thumbnail build failed: {e}")
+        return None
+    finally:
+        if fitted is not None:
+            try:
+                fitted.close()
+            except Exception:
+                pass
+        gc.collect()
+
+
+async def _build_and_send_chapter(client, user_id: int, api_class, info: dict, chapter: dict, fmt: str, downloader: Downloader) -> bool:
+    """Unified, non-blocking, seamless PDF/CBZ builder & sender for all manual downloads."""
+    async with api_class(Config) as api:
+        image_urls = await api.get_chapter_images(chapter['id'])
+        source_headers = getattr(api, 'headers', None)
+
+    if not image_urls:
+        return False
+
+    title = info.get('title', 'Unknown')
+    chap_num = str(chapter.get('chapter', '0')).strip()
+    ext = ".cbz" if fmt.lower() == "cbz" else ".pdf"
+
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        pages_dir = tmp_root / "pages"
+        pages_dir.mkdir(exist_ok=True)
+
+        # Download & resize cover outside pages_dir so it never leaks into PDF pages
+        thumb_path = None
+        cover_url = info.get('cover_url')
+        if cover_url:
+            raw_cover = tmp_root / "cover.jpg"
+            if await downloader.download_cover(cover_url, raw_cover, headers=source_headers):
+                thumb_path = await asyncio.to_thread(_build_cover_thumb, raw_cover, tmp_root / "thumb.jpg")
+
+        ok = await downloader.download_images(image_urls, pages_dir, headers=source_headers)
+        if not ok:
+            return False
+
+        quality = await Seishiro.get_config("image_quality")
+        watermark = await Seishiro.get_watermark()
+        pdf_password = await Seishiro.get_config("pdf_password")
+
+        base_file = await downloader.create_chapter_file_async(
+            chapter_dir=pages_dir,
+            manga_title=title,
+            chapter_num=chap_num,
+            chapter_title=chapter.get('title', ''),
+            file_type=fmt,
+            quality=quality,
+            watermark=watermark,
+            password=pdf_password
+        )
+
+        if not base_file or not base_file.exists():
+            return False
+
+        final_path = tmp_root / _format_clean_filename(title, chap_num, ext)
+        if base_file != final_path:
+            if final_path.exists():
+                final_path.unlink(missing_ok=True)
+            base_file.rename(final_path)
+
+        await client.send_document(
+            chat_id=user_id,
+            document=str(final_path),
+            thumb=str(thumb_path) if thumb_path and thumb_path.exists() else None,
+            caption=PDF_CAPTION
+        )
+
+    gc.collect()
+    return True
+
+
 ITEMS_PER_PAGE = 10
 MAX_RESULTS_PER_SOURCE = 5
 MAX_TOTAL_RESULTS = 20
 SESSION_TTL_SECONDS = 24 * 3600
 DUMMY_COVER = "https://dummyimage.com/150x200/2b2b2b/ffffff.jpg&text=No+Cover"
 
+
 async def get_session(user_id) -> dict:
     data = await Seishiro.get_temp_cache(f"sess_{user_id}")
     return data or {}
+
 
 async def update_session(user_id, **kwargs) -> dict:
     session = await get_session(user_id)
     session.update(kwargs)
     await Seishiro.set_temp_cache(f"sess_{user_id}", session, ttl=SESSION_TTL_SECONDS)
     return session
+
 
 async def _search_one_source(source_name, api_class, query, timeout=6):
     try:
@@ -106,6 +221,7 @@ async def _search_one_source(source_name, api_class, query, timeout=6):
         logger.error(f"Search failure on node {source_name}: {e}")
         return source_name, []
 
+
 async def _fetch_and_parse_chapters(api_class, source, manga_id, info):
     all_chapters = []
     async with api_class(Config) as api:
@@ -114,55 +230,104 @@ async def _fetch_and_parse_chapters(api_class, source, manga_id, info):
             all_chapters.extend(fetched)
     return all_chapters
 
-@Client.on_message(filters.command("testsource") & filters.private)
-async def test_source_diagnostic(client, message):
-    logger.info(f"Diagnostic command triggered by user: {message.from_user.id}")
-    parts = message.text.split(maxsplit=2)
-    if len(parts) < 3:
-        await message.reply("⚙ <b>Usage:</b> <code>/testsource <SourceName> <query></code>")
+
+# ==========================================
+# ◈ FAST RE-SCRAPE FROM CHAPTER 1 (/rescrape)
+# ==========================================
+SUPPORTED_RESCRAPE_HOSTS = (
+    "mangadex", "hentai20", "mangaforest", "webcentral",
+    "mangakakalot", "allmanga", "manhwa18", "hentai18"
+)
+
+
+@Client.on_message(filters.command("rescrape") & filters.private)
+async def rescrape_command_handler(client, message):
+    if not await _is_admin_user(message.from_user.id):
+        await message.reply("❌ <b>Admin only command.</b>", parse_mode=enums.ParseMode.HTML)
         return
 
-    source_name = parts[1].strip()
-    query = parts[2].strip()
-
-    if source_name not in SITES:
-        available = ", ".join(SITES.keys())
-        await message.reply(f"❌ <b>Source '{source_name}' active nahi hai.</b>\nAvailable: <code>{available}</code>")
+    parts = message.text.split()
+    if len(parts) < 2:
+        await message.reply(
+            "<blockquote><b>◈ FAST RE-SCRAPE</b></blockquote>\n\n"
+            "<blockquote><b>Usage:</b>\n"
+            "• <code>/rescrape &lt;series_url&gt;</code> <i>(All chapters from Ch 1)</i>\n"
+            "• <code>/rescrape &lt;series_url&gt; 1-37</code> <i>(Specific range)</i></blockquote>",
+            parse_mode=enums.ParseMode.HTML
+        )
         return
 
-    api_class = SITES[source_name]
-    status_msg = await message.reply(f"⚔ <b>Running Diagnostic Protocol for [{source_name}]...</b>")
+    manga_link = parts[1].strip()
+    if not any(h in manga_link.lower() for h in SUPPORTED_RESCRAPE_HOSTS):
+        await message.reply(
+            "❌ <b>Unsupported URL.</b>\n"
+            "<blockquote>Supported: MangaDex, Hentai20, MangaForest, WebCentral, Mangakakalot, AllManga, Manhwa18, Hentai18</blockquote>",
+            parse_mode=enums.ParseMode.HTML
+        )
+        return
 
-    report = [f"╭─〔 <b>Diagnostic: {source_name}</b> 〕─╮", f"◈ <b>Query:</b> {query}\n"]
+    ch_start: Optional[float] = None
+    ch_end: Optional[float] = None
+    range_label = "Chapter 1 → Latest (All)"
 
-    try:
-        async with api_class(Config) as api:
-            report.append("❑ <b>1. Testing search_manga()...</b>")
-            search_results = await api.search_manga(query, limit=3)
+    if len(parts) >= 3:
+        raw_range = parts[2].strip()
+        try:
+            if "-" in raw_range:
+                s_str, e_str = raw_range.split("-", 1)
+                ch_start, ch_end = float(s_str), float(e_str)
+                if ch_start > ch_end:
+                    ch_start, ch_end = ch_end, ch_start
+                range_label = f"Ch {s_str} → Ch {e_str}"
+            else:
+                val = float(raw_range)
+                ch_start, ch_end = val, val
+                range_label = f"Ch {raw_range} only"
+        except ValueError:
+            await message.reply(
+                "❌ <b>Invalid range format.</b> Use <code>1-37</code> or a single number like <code>5</code>.",
+                parse_mode=enums.ParseMode.HTML
+            )
+            return
 
-            if not search_results:
-                report.append("  ❌ <i>Returned empty data list.</i>")
-                await status_msg.edit_text("\n".join(report), parse_mode=enums.ParseMode.HTML)
-                return
+    added = await Seishiro.add_to_queue(
+        manga_link=manga_link,
+        banner_file_id="",
+        force_rescrape=True,
+        ch_start=ch_start,
+        ch_end=ch_end,
+        priority=1,
+    )
 
-            report.append(f"  ✅ Found {len(search_results)} items.")
-            manga_id = search_results[0].get('id')
-            report.append(f"  ↳ Top ID: <code>{manga_id[:35]}...</code>")
+    if not added:
+        await message.reply("❌ <b>Database error while queueing re-scrape.</b>", parse_mode=enums.ParseMode.HTML)
+        return
 
-            report.append("\n❑ <b>2. Testing get_manga_info()...</b>")
-            info = await api.get_manga_info(manga_id)
-            if not info:
-                report.append("  ❌ <i>Info metadata keys missing.</i>")
-                await status_msg.edit_text("\n".join(report), parse_mode=enums.ParseMode.HTML)
-                return
-            report.append(f"  ✅ Title: {info.get('title')}\n  ✅ Status: {info.get('status')}")
+    # Kick worker immediately if idle so admin doesn't wait for the scheduler sleep interval
+    started_now = False
+    bot_instance = getattr(client, "bot_instance", None)
+    if bot_instance and not bot_instance.processing:
+        next_item = await Seishiro.get_next_in_queue()
+        if next_item:
+            bot_instance.abort_event.clear()
+            bot_instance.active_queue_task = asyncio.create_task(bot_instance.process_queue_item(next_item))
+            started_now = True
 
-    except Exception as e:
-        report.append(f"\n❌ <b>Crash Log:</b>\n<code>{str(e)}</code>")
+    status_line = "⚡ Started immediately" if started_now else "⏳ Queued with high priority (starts after active job)"
+    await message.reply(
+        f"<blockquote><b>◈ RE-SCRAPE QUEUED</b></blockquote>\n\n"
+        f"<blockquote>❑ <b>Link:</b> <code>{manga_link}</code>\n"
+        f"❑ <b>Range:</b> <i>{range_label}</i>\n"
+        f"❑ <b>Order:</b> <i>Strict Ascending (Ch 1 → End)</i>\n"
+        f"❑ <b>Status:</b> <i>{status_line}</i></blockquote>\n\n"
+        f"<i>Use /stop anytime to abort and clear the queue.</i>",
+        parse_mode=enums.ParseMode.HTML
+    )
 
-    report.append("\n╰─────────────────────╯")
-    await status_msg.edit_text("\n".join(report), parse_mode=enums.ParseMode.HTML)
 
+# ==========================================
+# ◈ SEARCH & MANUAL DOWNLOAD FLOWS
+# ==========================================
 @Client.on_message(filters.command("search") & filters.private)
 async def search_command_handler(client, message):
     logger.info(f"Standard search hit by user: {message.from_user.id}")
@@ -192,6 +357,7 @@ async def search_command_handler(client, message):
     buttons = [[InlineKeyboardButton(f"[{s}] {m['title']}"[:55], callback_data=f"viewres_{idx}")] for idx, (s, m) in enumerate(combined)]
     buttons.append([InlineKeyboardButton("⌂ Home", callback_data="start_menu"), InlineKeyboardButton("⬡ Close", callback_data="stats_close")])
     await status_msg.edit_text("<b>Search Results:</b>", reply_markup=InlineKeyboardMarkup(buttons))
+
 
 @Client.on_callback_query(filters.regex("^viewres_"))
 async def view_search_result_cb(client, callback_query):
@@ -239,6 +405,7 @@ async def view_search_result_cb(client, callback_query):
     await update_session(callback_query.from_user.id, ctx={'source': source, 'manga_id': m['id'], 'info': info, 'format': default_fmt})
     await render_manga_page(client, callback_query, callback_query.from_user.id, source, m['id'], info, default_fmt, page=0, is_first_load=True)
 
+
 async def render_manga_page(client, callback_query, user_id, source, manga_id, info, fmt='pdf', page=0, is_first_load=False):
     fmt_upper = fmt.upper()
     title = info.get('title', 'Unknown')
@@ -251,13 +418,8 @@ async def render_manga_page(client, callback_query, user_id, source, manga_id, i
         f"<blockquote>❖ <b>Status:</b> <i>{status}</i>\n"
         f"❖ <b>Source:</b> <i>{source}</i>\n"
         f"❖ <b>Format:</b> <i>{fmt_upper}</i></blockquote>\n\n"
-        f"╭──〔 <b>Format Guide</b> 〕──╮\n"
-        f"<blockquote>➤ <b>PDF:</b> <i>Normal reading on Mobile or Chrome.</i>\n"
-        f"➤ <b>CBZ:</b> <i>Fast reading inside Manga Apps.</i>\n"
-        f"➤ <b>Selection:</b> <i>Click PDF or CBZ button below to change format.</i></blockquote>\n\n"
         f"╭──〔 <b>Download Guide</b> 〕──╮\n"
-        f"<blockquote>➤ <b>Single Chapter:</b> <i>Click any Chapter button below.</i>\n"
-        f"➤ <b>Multiple Chapters:</b> <i>Click Download Chapters to enter a range like 10-20.</i>\n"
+        f"<blockquote>➤ <b>Multiple Chapters:</b> <i>Click Download Chapters to enter a range like 10-20.</i>\n"
         f"➤ <b>Full Manga:</b> <i>Click Download All.</i></blockquote>"
     )
 
@@ -269,12 +431,8 @@ async def render_manga_page(client, callback_query, user_id, source, manga_id, i
             InlineKeyboardButton(pdf_label, callback_data="fmt_pdf"),
             InlineKeyboardButton(cbz_label, callback_data="fmt_cbz")
         ],
-        [
-            InlineKeyboardButton("Download Chapters", callback_data="dl_chapters_prompt")
-        ],
-        [
-            InlineKeyboardButton("Download All", callback_data="dl_all")
-        ],
+        [InlineKeyboardButton("Download Chapters", callback_data="dl_chapters_prompt")],
+        [InlineKeyboardButton("Download All", callback_data="dl_all")],
         [
             InlineKeyboardButton("← Back", callback_data="start_menu"),
             InlineKeyboardButton("⌂ Home", callback_data="start_menu"),
@@ -296,6 +454,7 @@ async def render_manga_page(client, callback_query, user_id, source, manga_id, i
             await callback_query.edit_message_caption(caption=caption, reply_markup=markup, parse_mode=enums.ParseMode.HTML)
         except Exception:
             await client.send_photo(chat_id=user_id, photo=cover_url, caption=caption, reply_markup=markup, parse_mode=enums.ParseMode.HTML)
+
 
 @Client.on_callback_query(filters.regex("^fmt_"))
 async def fmt_toggle_cb(client, callback_query):
@@ -319,11 +478,14 @@ async def fmt_toggle_cb(client, callback_query):
 def get_stop_markup():
     return InlineKeyboardMarkup([[InlineKeyboardButton("⛔ Stop Download", callback_data="stop_dl")]])
 
+
 def is_stopped(user_id):
     return bool(user_data.get(user_id, {}).get("stop_download"))
 
+
 def clear_stop_flag(user_id):
     user_data.setdefault(user_id, {})["stop_download"] = False
+
 
 @Client.on_callback_query(filters.regex("^stop_dl$"))
 async def stop_download_cb(client, callback_query):
@@ -334,23 +496,22 @@ async def stop_download_cb(client, callback_query):
         await callback_query.edit_message_text("⛔ <i>Download stopped by user.</i>", parse_mode=enums.ParseMode.HTML)
     except Exception:
         pass
-# ----------------------------------
 
 
-# --- FIX 1: RANGE HANDLER LOGIC ---
 def state_filter(_, __, message):
     return bool(user_states.get(message.from_user.id) == WAITING_CHAPTER_INPUT)
 
+
 waiting_chapter_filter = filters.create(state_filter)
 
-# PREMIUM FIX: Added group=1 to prevent clash with UI Text Catcher
+
 @Client.on_message(filters.private & filters.text & waiting_chapter_filter, group=1)
 async def chapter_input_handler(client, message):
     if not await check_share_gate(message.from_user.id):
         await _send_lock_message(client, message.from_user.id)
         return
     user_id = message.from_user.id
-    user_states[user_id] = None  # Clear state to prevent loop
+    user_states[user_id] = None
 
     user_input = message.text.strip()
     session = await get_session(user_id)
@@ -371,26 +532,26 @@ async def chapter_input_handler(client, message):
     if not all_chapters:
         await message.reply(
             f"<b>{info.get('title', 'Unknown')}</b>\n\n"
-            f"<blockquote>◆ Could not fetch chapters right now on <b>{source}</b>.</blockquote>\n"
-            f"This can happen if the source is temporarily slow. Try again in a moment.",
+            f"<blockquote>◆ Could not fetch chapters right now on <b>{source}</b>.</blockquote>",
             parse_mode=enums.ParseMode.HTML
         )
         return
 
-    selected_chapters = []
     try:
         if "-" in user_input:
-            start, end = map(float, user_input.split("-"))
-            selected_chapters = [ch for ch in all_chapters if start <= float(ch.get('chapter', 0)) <= end]
+            start, end = map(float, user_input.split("-", 1))
+            if start > end:
+                start, end = end, start
+            selected_chapters = [ch for ch in all_chapters if start <= _chapter_sort_key(ch) <= end]
         else:
             target = float(user_input)
-            selected_chapters = [ch for ch in all_chapters if float(ch.get('chapter', 0)) == target]
+            selected_chapters = [ch for ch in all_chapters if _chapter_sort_key(ch) == target]
     except ValueError:
         await message.reply("❌ Invalid format. Please send a single number (e.g., 5) or a range (e.g., 10-20).")
         return
 
     if not selected_chapters:
-        chapter_nums = sorted({float(ch.get('chapter', 0)) for ch in all_chapters})
+        chapter_nums = sorted({_chapter_sort_key(ch) for ch in all_chapters})
         if chapter_nums:
             lo, hi = chapter_nums[0], chapter_nums[-1]
             lo_str = str(int(lo)) if lo == int(lo) else str(lo)
@@ -398,13 +559,14 @@ async def chapter_input_handler(client, message):
             await message.reply(
                 f"◆ No chapters found matching <code>{user_input}</code>.\n\n"
                 f"<blockquote>This manga has chapters from <b>{lo_str}</b> to <b>{hi_str}</b> "
-                f"({len(chapter_nums)} total). Send a number in that range.</blockquote>",
+                f"({len(chapter_nums)} total).</blockquote>",
                 parse_mode=enums.ParseMode.HTML
             )
         else:
             await message.reply("❌ No chapters found matching that input.")
         return
 
+    selected_chapters = sorted(selected_chapters, key=_chapter_sort_key)
     clear_stop_flag(user_id)
     total = len(selected_chapters)
     status_msg = await message.reply(
@@ -418,75 +580,27 @@ async def chapter_input_handler(client, message):
 
     done = 0
     try:
-        downloader = Downloader(Config)
-        for chapter in selected_chapters:
-            if is_stopped(user_id):
-                break
-
-            async with api_class(Config) as api:
-                image_urls = await api.get_chapter_images(chapter['id'])
-                source_headers = getattr(api, 'headers', None)
-
-            if not image_urls:
-                done += 1
-                continue
-
-            if is_stopped(user_id):
-                break
-
-            output_file = None
-            with tempfile.TemporaryDirectory() as tmp_dir:
-                tmp_path = Path(tmp_dir)
-
-                thumb_path = None
-                cover_url = info.get('cover_url')
-                if cover_url:
-                    thumb_path = tmp_path / "cover_thumb.jpg"
-                    thumb_ok = await downloader.download_cover(cover_url, thumb_path, headers=source_headers)
-                    if not thumb_ok:
-                        thumb_path = None
-
-                success = await downloader.download_images(image_urls, tmp_path, headers=source_headers)
-                if not success:
-                    done += 1
-                    continue
-
+        async with Downloader(Config) as downloader:
+            for chapter in selected_chapters:
                 if is_stopped(user_id):
                     break
 
-                output_file = downloader.create_chapter_file(
-                    chapter_dir=tmp_path,
-                    manga_title=info.get('title', 'Unknown'),
-                    chapter_num=str(chapter.get('chapter', '0')),
-                    chapter_title=chapter.get('title', ''),
-                    file_type=fmt
-                )
+                await _build_and_send_chapter(client, user_id, api_class, info, chapter, fmt, downloader)
+                done += 1
 
-                if output_file and output_file.exists():
-                    await client.send_document(
-                        chat_id=user_id,
-                        document=str(output_file),
-                        thumb=str(thumb_path) if thumb_path and thumb_path.exists() else None,
-                        caption=f"<b>{info.get('title')}</b>\nChapter {chapter.get('chapter')} [{fmt.upper()}]"
+                try:
+                    await status_msg.edit_text(
+                        f"╭──〔 <b>Downloading</b> 〕──╮\n"
+                        f"<blockquote>◈ <b>Manga:</b> <i>{info.get('title', 'Unknown')}</i>\n"
+                        f"◈ <b>Chapters:</b> <i>{total}</i>\n"
+                        f"◈ <b>Progress:</b> <i>{done}/{total}</i></blockquote>",
+                        reply_markup=get_stop_markup(),
+                        parse_mode=enums.ParseMode.HTML
                     )
+                except Exception:
+                    pass
 
-            output_file = None
-            done += 1
-            gc.collect()
-
-            try:
-                await status_msg.edit_text(
-                    f"╭──〔 <b>Downloading</b> 〕──╮\n"
-                    f"<blockquote>◈ <b>Manga:</b> <i>{info.get('title', 'Unknown')}</i>\n"
-                    f"◈ <b>Chapters:</b> <i>{total}</i>\n"
-                    f"◈ <b>Progress:</b> <i>{done}/{total}</i></blockquote>",
-                    reply_markup=get_stop_markup(),
-                    parse_mode=enums.ParseMode.HTML
-                )
-            except Exception:
-                pass
-
-            await asyncio.sleep(0.3)
+                await asyncio.sleep(0.3)
 
         if not is_stopped(user_id):
             await status_msg.delete()
@@ -494,7 +608,6 @@ async def chapter_input_handler(client, message):
     except Exception as e:
         logger.error(f"Download chapters failed: {e}")
         await status_msg.edit_text(f"error downloading chapters: {e}")
-# ----------------------------------
 
 
 @Client.on_callback_query(filters.regex("^dl_chapters_prompt$"))
@@ -516,6 +629,7 @@ async def dl_chapters_prompt_cb(client, callback_query):
     )
     await callback_query.answer()
     await client.send_message(chat_id=user_id, text=prompt_text, parse_mode=enums.ParseMode.HTML)
+
 
 @Client.on_callback_query(filters.regex("^dl_all$"))
 async def dl_all_cb(client, callback_query):
@@ -544,7 +658,8 @@ async def dl_all_cb(client, callback_query):
         return
 
     clear_stop_flag(user_id)
-    total = len(all_chapters)
+    ordered_chapters = sorted(all_chapters, key=_chapter_sort_key)
+    total = len(ordered_chapters)
     status_msg = await callback_query.message.reply(
         f"╭──〔 <b>Downloading All</b> 〕──╮\n"
         f"<blockquote>◈ <b>Manga:</b> <i>{info.get('title', 'Unknown')}</i>\n"
@@ -554,69 +669,29 @@ async def dl_all_cb(client, callback_query):
         parse_mode=enums.ParseMode.HTML
     )
 
-    ordered_chapters = sorted(all_chapters, key=lambda c: float(c.get('chapter', 0)))
-
     done = 0
     try:
-        downloader = Downloader(Config)
-        for chapter in ordered_chapters:
-            if is_stopped(user_id):
-                break
-
-            async with api_class(Config) as api:
-                image_urls = await api.get_chapter_images(chapter['id'])
-                source_headers = getattr(api, 'headers', None)
-
-            if not image_urls:
-                done += 1
-                continue
-
-            if is_stopped(user_id):
-                break
-
-            output_file = None
-            with tempfile.TemporaryDirectory() as tmp_dir:
-                tmp_path = Path(tmp_dir)
-                success = await downloader.download_images(image_urls, tmp_path, headers=source_headers)
-                if not success:
-                    done += 1
-                    continue
-
+        async with Downloader(Config) as downloader:
+            for chapter in ordered_chapters:
                 if is_stopped(user_id):
                     break
 
-                output_file = downloader.create_chapter_file(
-                    chapter_dir=tmp_path,
-                    manga_title=info.get('title', 'Unknown'),
-                    chapter_num=str(chapter.get('chapter', '0')),
-                    chapter_title=chapter.get('title', ''),
-                    file_type=fmt
-                )
+                await _build_and_send_chapter(client, user_id, api_class, info, chapter, fmt, downloader)
+                done += 1
 
-                if output_file and output_file.exists():
-                    await client.send_document(
-                        chat_id=user_id,
-                        document=str(output_file),
-                        caption=f"<b>{info.get('title')}</b>\nChapter {chapter.get('chapter')} [{fmt.upper()}]"
+                try:
+                    await status_msg.edit_text(
+                        f"╭──〔 <b>Downloading All</b> 〕──╮\n"
+                        f"<blockquote>◈ <b>Manga:</b> <i>{info.get('title', 'Unknown')}</i>\n"
+                        f"◈ <b>Chapters:</b> <i>{total}</i>\n"
+                        f"◈ <b>Progress:</b> <i>{done}/{total}</i></blockquote>",
+                        reply_markup=get_stop_markup(),
+                        parse_mode=enums.ParseMode.HTML
                     )
+                except Exception:
+                    pass
 
-            output_file = None
-            done += 1
-            gc.collect()
-
-            try:
-                await status_msg.edit_text(
-                    f"╭──〔 <b>Downloading All</b> 〕──╮\n"
-                    f"<blockquote>◈ <b>Manga:</b> <i>{info.get('title', 'Unknown')}</i>\n"
-                    f"◈ <b>Chapters:</b> <i>{total}</i>\n"
-                    f"◈ <b>Progress:</b> <i>{done}/{total}</i></blockquote>",
-                    reply_markup=get_stop_markup(),
-                    parse_mode=enums.ParseMode.HTML
-                )
-            except Exception:
-                pass
-
-            await asyncio.sleep(0.3)
+                await asyncio.sleep(0.3)
 
         if not is_stopped(user_id):
             await status_msg.delete()
@@ -624,6 +699,7 @@ async def dl_all_cb(client, callback_query):
     except Exception as e:
         logger.error(f"Download all failed: {e}")
         await status_msg.edit_text(f"error downloading chapters: {e}")
+
 
 @Client.on_callback_query(filters.regex("^dl_ask_"))
 async def dl_ask_cb(client, callback_query):
@@ -654,44 +730,18 @@ async def dl_ask_cb(client, callback_query):
     status_msg = await callback_query.message.reply(f"<i>downloading chapter {chapter.get('chapter')} as {fmt.upper()}...</i>")
 
     try:
-        async with api_class(Config) as api:
-            image_urls = await api.get_chapter_images(chapter['id'])
-            source_headers = getattr(api, 'headers', None)
-
-        if not image_urls:
-            await status_msg.edit_text("no images found for this chapter.")
+        async with Downloader(Config) as downloader:
+            ok = await _build_and_send_chapter(
+                client, callback_query.from_user.id, api_class, info, chapter, fmt, downloader
+            )
+        if not ok:
+            await status_msg.edit_text("failed to build chapter file.")
             return
-
-        downloader = Downloader(Config)
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            success = await downloader.download_images(image_urls, tmp_path, headers=source_headers)
-            if not success:
-                await status_msg.edit_text("failed to download chapter images.")
-                return
-
-            output_file = downloader.create_chapter_file(
-                chapter_dir=tmp_path,
-                manga_title=info.get('title', 'Unknown'),
-                chapter_num=str(chapter.get('chapter', '0')),
-                chapter_title=chapter.get('title', ''),
-                file_type=fmt
-            )
-
-            if not output_file or not output_file.exists():
-                await status_msg.edit_text("failed to create chapter file.")
-                return
-
-            await client.send_document(
-                chat_id=callback_query.from_user.id,
-                document=str(output_file),
-                caption=f"<b>{info.get('title')}</b>\nChapter {chapter.get('chapter')} [{fmt.upper()}]"
-            )
-            await status_msg.delete()
-
+        await status_msg.delete()
     except Exception as e:
         logger.error(f"Chapter download failed: {e}")
         await status_msg.edit_text(f"error downloading chapter: {e}")
+
 
 @Client.on_inline_query()
 async def inline_search_handler(client, inline_query):
@@ -760,6 +810,7 @@ async def inline_search_handler(client, inline_query):
         is_gallery=True
     )
 
+
 @Client.on_callback_query(filters.regex("^dlstart_"))
 async def dlstart_cb(client, callback_query):
     if not await check_share_gate(callback_query.from_user.id):
@@ -794,120 +845,3 @@ async def dlstart_cb(client, callback_query):
     default_fmt = await Seishiro.get_config("file_type", "pdf")
     await update_session(callback_query.from_user.id, ctx={'source': source, 'manga_id': manga_id, 'info': info, 'format': default_fmt})
     await render_manga_page(client, callback_query, callback_query.from_user.id, source, manga_id, info, default_fmt, page=0, is_first_load=True)
-
-
-    # ==========================================
-# ◈ STANDALONE HD BANNER GENERATOR (/banner)
-# ==========================================
-
-from Plugins.banner_gen import generate_dual_banner, fetch_best_panels
-
-
-def _resolve_manga_link(url: str):
-    """Map a manga URL to (source_name, manga_id) using active SITES."""
-    url = url.strip().rstrip("/")
-    lower = url.lower()
-
-    if "hentai20" in lower and "Hentai20" in SITES:
-        m = re.search(r"/manga/([^/?#]+)", url)
-        if m:
-            return "Hentai20", m.group(1)
-
-    if "mangadex.org" in lower and "MangaDex" in SITES:
-        m = re.search(r"/title/([0-9a-fA-F-]{36})", url)
-        if m:
-            return "MangaDex", m.group(1)
-
-    if "manhwa18" in lower and "Manhwa18" in SITES:
-        m = re.search(r"/(?:manga|webtoon)/([^/?#]+)", url)
-        if m:
-            return "Manhwa18", m.group(1)
-
-    if "hentai18" in lower and "Hentai18" in SITES:
-        m = re.search(r"/(?:manga|webtoon)/([^/?#]+)", url)
-        if m:
-            return "Hentai18", m.group(1)
-
-    return None, None
-
-
-@Client.on_message(filters.command("banner") & filters.private)
-async def banner_command_handler(client, message):
-    if not await check_share_gate(message.from_user.id):
-        await _send_lock_message(client, message.from_user.id)
-        return
-
-    parts = message.text.split(maxsplit=1)
-    if len(parts) < 2:
-        await message.reply(
-            "<b>Usage:</b> <code>/banner &lt;manga_link&gt;</code>\n"
-            "<i>Generates and returns an uncompressed 1600x900 HD editorial banner.</i>",
-            parse_mode=enums.ParseMode.HTML,
-        )
-        return
-
-    url = parts[1].strip()
-    source, manga_id = _resolve_manga_link(url)
-    if not source or not manga_id:
-        await message.reply(
-            "❌ <b>Unsupported or invalid manga link.</b>\n"
-            f"Active sources: <code>{', '.join(SITES.keys())}</code>",
-            parse_mode=enums.ParseMode.HTML,
-        )
-        return
-
-    status_msg = await message.reply("<i>Generating HD banner...</i>", parse_mode=enums.ParseMode.HTML)
-
-    try:
-        api_class = get_api_class(source)
-        async with api_class(Config) as api:
-            info = await api.get_manga_info(manga_id)
-            source_headers = getattr(api, "headers", None)
-            panels = await fetch_best_panels(api, manga_id, max_panels=3) if info else []
-
-        if not info or not info.get("cover_url"):
-            await status_msg.edit_text("❌ Could not fetch manga info or cover image.")
-            return
-
-        title = info.get("title", "Unknown Title")
-        raw_genres = info.get("genres", [])
-        genres_str = ", ".join(raw_genres) if isinstance(raw_genres, list) else str(raw_genres or "")
-        synopsis = info.get("description", "") or ""
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            cover_path = Path(tmp_dir) / "cover.jpg"
-            async with Downloader(Config) as downloader:
-                ok = await downloader.download_cover(info["cover_url"], cover_path, headers=source_headers)
-
-            if not ok or not cover_path.exists():
-                await status_msg.edit_text("❌ Failed to download HD cover image.")
-                return
-
-            banner_buf = await generate_dual_banner(
-                cover_path=str(cover_path),
-                title=title,
-                genres=genres_str,
-                synopsis=synopsis,
-                panel_bytes_list=panels,
-            )
-
-        if not banner_buf:
-            await status_msg.edit_text("❌ Banner rendering failed.")
-            return
-
-        safe_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", title).strip("_")[:50] or "banner"
-        banner_buf.name = f"{safe_name}_banner.jpg"
-
-        await client.send_document(
-            chat_id=message.chat.id,
-            document=banner_buf,
-            caption=f"<b>{title}</b>",
-            parse_mode=enums.ParseMode.HTML,
-        )
-        await status_msg.delete()
-
-    except Exception as e:
-        logger.error(f"/banner command failed: {e}", exc_info=True)
-        await status_msg.edit_text(f"❌ Banner error: <code>{e}</code>", parse_mode=enums.ParseMode.HTML)
-    finally:
-        gc.collect()

@@ -135,6 +135,29 @@ class MangaDexBot:
             bot_instance=self
         )
         self.processing = False
+        self.abort_event = asyncio.Event()
+        self.active_queue_task: Optional[asyncio.Task] = None
+
+    async def abort_active_jobs(self) -> bool:
+        """Immediately signal abort and cancel any running queue/chapter worker."""
+        self.abort_event.set()
+        was_running = False
+
+        if self.active_queue_task and not self.active_queue_task.done():
+            was_running = True
+            self.active_queue_task.cancel()
+            try:
+                await asyncio.wait_for(asyncio.shield(self.active_queue_task), timeout=5.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                pass
+
+        try:
+            await self.db_master.clear_upload_state()
+        except Exception:
+            pass
+
+        logger.info(f"◈ Active scrape abort executed (was_running={was_running})")
+        return was_running
 
     async def _fetch_channel_from_db(self, db_func):
         """Bot se set ki gayi channel ID ko pehle USER_ID se, warna global DB se live fetch karta hai."""
@@ -160,7 +183,6 @@ class MangaDexBot:
         if not self.Config.USE_DATABASE:
             return
 
-        # Purani cached IDs clear karo taaki hamesha bot se set fresh IDs hi use hon
         self.upload_channel_id = None
         self.dump_channel_id = None
 
@@ -294,6 +316,9 @@ class MangaDexBot:
         cover_path = None
 
         try:
+            if self.abort_event.is_set():
+                return False
+
             if not batch_mode:
                 await self.resolve_dynamic_config()
 
@@ -349,6 +374,9 @@ class MangaDexBot:
             else:
                 images = await api_instance.get_chapter_images(images_arg)
 
+            if self.abort_event.is_set():
+                return False
+
             if not images or len(images) > 300:
                 logger.error("Invalid chapter images")
                 return False
@@ -363,6 +391,9 @@ class MangaDexBot:
                     await progress_hook(curr, tot, "Downloading")
 
                 if not await downloader.download_images(images, chapter_dir, dl_progress, headers=source_headers):
+                    return False
+
+                if self.abort_event.is_set():
                     return False
 
                 try:
@@ -410,8 +441,9 @@ class MangaDexBot:
 
                 watermark = await self.db_master.get_watermark()
 
-                # ◈ RENDER-FREE FIX: builds seamless gap-free strips in chunks
-                # with event-loop yields so /health stays responsive on Render.
+                if self.abort_event.is_set():
+                    return False
+
                 base_file = await downloader.create_chapter_file_async(
                     chapter_dir, manga_title, chapter_num, chapter_title_str,
                     file_type, intro_path, outro_path, quality, watermark, password=pdf_password
@@ -420,7 +452,7 @@ class MangaDexBot:
                 if intro_path and intro_path.exists(): intro_path.unlink()
                 if outro_path and outro_path.exists(): outro_path.unlink()
 
-                if not base_file:
+                if not base_file or self.abort_event.is_set():
                     return False
 
                 ext = ".cbz" if file_type.lower() == "cbz" else ".pdf"
@@ -454,7 +486,7 @@ class MangaDexBot:
                 file_id = upload_result["file_id"]
                 message_id = upload_result["message_id"]
 
-                if not batch_mode:
+                if not batch_mode and not self.abort_event.is_set():
                     if collage_path and collage_path.exists():
                         post_photo = str(collage_path)
                     elif cover_path and cover_path.exists():
@@ -476,6 +508,9 @@ class MangaDexBot:
                 await self.save_state()
                 return True
 
+        except asyncio.CancelledError:
+            logger.info("◈ Chapter processing cancelled cleanly by Flush/Stop.")
+            raise
         except Exception as e:
             logger.error(f"Processing error: {e}")
             return False
@@ -505,8 +540,11 @@ class MangaDexBot:
             manga_link = item.get("manga_link", "")
             banner_file_id = item.get("banner_file_id")
             doc_id = item.get("_id")
+            force_rescrape = bool(item.get("force_rescrape", False))
+            ch_start = item.get("ch_start")
+            ch_end = item.get("ch_end")
 
-            logger.info(f"\n{'='*60}\nProcessing from Queue: {manga_link}\n{'='*60}")
+            logger.info(f"\n{'='*60}\nProcessing from Queue: {manga_link} (rescrape={force_rescrape})\n{'='*60}")
             await self.resolve_dynamic_config()
 
             link_lower = manga_link.lower()
@@ -565,6 +603,9 @@ class MangaDexBot:
                 info = await api_instance.get_manga_info(manga_id)
                 chapters_list = await api_instance.get_manga_chapters(manga_id)
 
+            if self.abort_event.is_set():
+                return False
+
             if not info:
                 logger.error("◈ Could not fetch Manga Info from API! API returned 404 or bad link.")
                 await self.db_master.remove_from_queue(doc_id)
@@ -590,6 +631,13 @@ class MangaDexBot:
 
                 chapters_list = sorted(chapters_list, key=sort_key)
 
+                # Optional range filter for /rescrape <url> start-end
+                if ch_start is not None or ch_end is not None:
+                    lo = float(ch_start) if ch_start is not None else 0.0
+                    hi = float(ch_end) if ch_end is not None else float("inf")
+                    chapters_list = [ch for ch in chapters_list if lo <= sort_key(ch) <= hi]
+                    logger.info(f"◈ Range filter ({lo}..{hi}) matched {len(chapters_list)} chapters.")
+
                 all_chapter_ids = []
                 for ch in chapters_list:
                     ch['manga_id'] = manga_id
@@ -598,18 +646,28 @@ class MangaDexBot:
                         ch['id'] = ch.get('chapter_id', str(ch.get('chapter')))
                     all_chapter_ids.append(ch['id'])
 
-                uploaded_set = await self.db_master.get_uploaded_chapters_bulk(all_chapter_ids)
-
-                skipped_count = len(uploaded_set)
-                if skipped_count > 0:
-                    logger.info(f"◈ DB Bulk Engine: Skipped {skipped_count} already vaulted chapters.")
+                if force_rescrape:
+                    uploaded_set = set()
+                    logger.info("◈ Force Re-Scrape active: bypassing previously uploaded chapter filter.")
+                else:
+                    uploaded_set = await self.db_master.get_uploaded_chapters_bulk(all_chapter_ids)
+                    if uploaded_set:
+                        logger.info(f"◈ DB Bulk Engine: Skipped {len(uploaded_set)} already vaulted chapters.")
 
                 for ch in chapters_list:
+                    if self.abort_event.is_set():
+                        logger.info("◈ Queue item aborted mid-loop by Flush/Stop.")
+                        return False
                     if ch['id'] not in uploaded_set:
                         await self.process_chapter(ch, batch_mode=True)
+                        if self.abort_event.is_set():
+                            return False
                         await asyncio.sleep(2.5)
             else:
                 logger.warning("◈ No chapters found to vault!")
+
+            if self.abort_event.is_set():
+                return False
 
             # ◈ CLEAN MAIN CHANNEL CAPTION (HTML, <= 1000 chars) ◈
             total_ch = len(chapters_list) if chapters_list else 0
@@ -638,7 +696,6 @@ class MangaDexBot:
                 clean_syn_text = clean_syn_text[: max_syn_budget - 3].rstrip() + "..."
             safe_synopsis = html.escape(clean_syn_text)
 
-            # Re-verify after HTML escaping so caption never exceeds 1000 chars
             if len(safe_synopsis) > max_syn_budget:
                 safe_synopsis = safe_synopsis[: max_syn_budget - 3].rstrip() + "..."
 
@@ -654,7 +711,6 @@ class MangaDexBot:
                 [InlineKeyboardButton("• CLICK HERE TO READ •", url=master_link)]
             ])
 
-            # ◈ AUTO-GENERATED DUAL-PANEL BANNER (with clean fallback) ◈
             final_photo = None
             cover_url = info.get('cover_url')
 
@@ -679,7 +735,7 @@ class MangaDexBot:
             if not final_photo and banner_file_id:
                 final_photo = banner_file_id
 
-            if self.upload_channel_id:
+            if self.upload_channel_id and not self.abort_event.is_set():
                 if final_photo:
                     await self.telegram.app.send_photo(
                         chat_id=self.upload_channel_id,
@@ -701,6 +757,9 @@ class MangaDexBot:
             await self.db_master.remove_from_queue(doc_id)
             return True
 
+        except asyncio.CancelledError:
+            logger.info("◈ Queue item cancelled cleanly by Flush/Stop.")
+            return False
         except Exception as e:
             logger.error(f"Queue processing error: {e}")
             return False
@@ -724,14 +783,22 @@ class MangaDexBot:
                 if is_on:
                     next_item = await self.db_master.get_next_in_queue()
                     if next_item:
-                        await self.process_queue_item(next_item)
+                        self.abort_event.clear()
+                        self.active_queue_task = asyncio.create_task(self.process_queue_item(next_item))
+                        try:
+                            await self.active_queue_task
+                        except asyncio.CancelledError:
+                            logger.info("◈ Active queue task stopped. Scheduler remains ready.")
+                        finally:
+                            self.active_queue_task = None
                     else:
                         logger.info("Queue is empty. Waiting for Drop & Go uploads...")
                 else:
                     logger.info("Smart Auto-Post is OFF...")
 
                 interval = await self.db_master.get_check_interval()
-                if not interval: interval = 300
+                if not interval:
+                    interval = 300
                 await asyncio.sleep(interval)
 
             except asyncio.CancelledError:
@@ -748,8 +815,6 @@ class MangaDexBot:
         self.state = await self.load_state()
         self.manga_cache = await self.load_cache()
 
-        # ◈ Bind web server FIRST so Render sees the port open immediately
-        # on cold start, before the heavier Telegram/DB init below.
         try:
             app = web.AppRunner(await web_server())
             await app.setup()
@@ -759,6 +824,8 @@ class MangaDexBot:
             pass
 
         await self.telegram.initialize()
+        # Expose bot controller on the Pyrogram client so plugin handlers can abort active jobs
+        self.telegram.app.bot_instance = self
 
         try:
             await self.db_master.refresh_admins()
@@ -780,6 +847,7 @@ class MangaDexBot:
         except (KeyboardInterrupt, SystemExit):
             pass
         finally:
+            await self.abort_active_jobs()
             monitor_task.cancel()
             try:
                 await monitor_task

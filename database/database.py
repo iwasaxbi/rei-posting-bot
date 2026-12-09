@@ -27,7 +27,7 @@ class Master:
         self.interval_time = self.database['interval_time']
         self.manga_cache = self.database['manga_cache']
         self.temp_cache = self.database['temp_cache']
-        self.post_queue = self.database['post_queue'] # 🌟 NAYI TIJORI (QUEUE)
+        self.post_queue = self.database['post_queue']  # 🌟 NAYI TIJORI (QUEUE)
         self.col = self.user_data
 
         self.ADMINS = []
@@ -37,7 +37,7 @@ class Master:
             _id=int(id),
             username=username.lower() if username else None,
             join_date=date.today().isoformat(),
-            credits=0, # ◈ UNIVERSAL CREDIT SYSTEM (Base Value)
+            credits=0,  # ◈ UNIVERSAL CREDIT SYSTEM (Base Value)
             ban_status=dict(
                 is_banned=False,
                 ban_duration=0,
@@ -62,7 +62,7 @@ class Master:
         try:
             user = await self.user_data.find_one({"_id": int(id)})
             return bool(user)
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_all_users(self):
@@ -125,7 +125,7 @@ class Master:
                 ban_status = user.get("ban_status", {})
                 return ban_status.get("is_banned", False)
             return False
-        except Exception as e:
+        except Exception:
             return False
 
     async def is_user_unlocked(self, user_id):
@@ -134,7 +134,7 @@ class Master:
             if user:
                 return user.get("is_unlocked", False)
             return False
-        except Exception as e:
+        except Exception:
             return False
 
     async def unlock_user(self, user_id):
@@ -144,7 +144,7 @@ class Master:
                 {"$set": {"is_unlocked": True}}
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def ban_user(self, user_id: int, reason: str = None, duration: int = 0) -> bool:
@@ -161,7 +161,7 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def unban_user(self, user_id: int) -> bool:
@@ -171,7 +171,7 @@ class Master:
                 {"$set": {"ban_status": {"is_banned": False}}}
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def is_admin(self, user_id: int) -> bool:
@@ -187,7 +187,7 @@ class Master:
             if int(user_id) not in self.ADMINS:
                 self.ADMINS.append(int(user_id))
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def remove_admin(self, user_id: int) -> bool:
@@ -217,7 +217,7 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def remove_fsub_channel(self, channel_id: int) -> bool:
@@ -291,7 +291,7 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_check_interval(self) -> int:
@@ -300,7 +300,7 @@ class Master:
             if config_doc and "check_interval" in config_doc:
                 return config_doc["check_interval"]
             return 300
-        except Exception as e:
+        except Exception:
             return 300
 
     # ==========================================
@@ -313,10 +313,9 @@ class Master:
                 doc = await self.channel_data.find_one({"_id": int(user_id)})
                 if doc and doc.get("channel_id"):
                     return doc.get("channel_id")
-            # Global fallback
             doc = await self.channel_data.find_one({"_id": "default_channel"})
             return doc.get("channel_id") if doc else None
-        except Exception as e:
+        except Exception:
             return None
 
     async def set_default_channel(self, channel_id: int, user_id: int = None) -> bool:
@@ -330,7 +329,7 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def remove_default_channel(self, user_id: int = None) -> bool:
@@ -338,7 +337,7 @@ class Master:
             target_id = int(user_id) if user_id else "default_channel"
             result = await self.channel_data.delete_one({"_id": target_id})
             return result.deleted_count > 0
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_dump_channel(self, user_id: int = None) -> Optional[int]:
@@ -349,7 +348,7 @@ class Master:
                     return doc.get("channel_id")
             doc = await self.database['bot_config'].find_one({"_id": "dump_channel"})
             return doc.get("value") if doc else None
-        except Exception as e:
+        except Exception:
             return None
 
     async def set_dump_channel(self, channel_id: int, user_id: int = None) -> bool:
@@ -367,7 +366,7 @@ class Master:
                     upsert=True
                 )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_format(self, user_id: int = None) -> str:
@@ -378,7 +377,7 @@ class Master:
                     return doc.get("format")
             doc = await self.rename_format.find_one({"_id": "filename_format"})
             return doc.get("format", "{manga_name} [Ch-{chapter}]") if doc else "{manga_name} [Ch-{chapter}]"
-        except Exception as e:
+        except Exception:
             return "{manga_name} [Ch-{chapter}]"
 
     async def set_format(self, format_str: str, user_id: int = None) -> bool:
@@ -390,7 +389,7 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_thumbnail(self, user_id: int = None) -> Optional[str]:
@@ -401,7 +400,7 @@ class Master:
                     return doc.get("file_id")
             doc = await self.thumb_data.find_one({"_id": "thumbnail"})
             return doc.get("file_id") if doc else None
-        except Exception as e:
+        except Exception:
             return None
 
     async def set_thumbnail(self, file_id: str, file_unique_id: str, user_id: int = None) -> bool:
@@ -417,7 +416,7 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def delete_thumbnail(self, user_id: int = None) -> bool:
@@ -425,7 +424,7 @@ class Master:
             target_id = int(user_id) if user_id else "thumbnail"
             result = await self.thumb_data.delete_one({"_id": target_id})
             return result.deleted_count > 0
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_caption(self, user_id: int = None) -> Optional[str]:
@@ -436,7 +435,7 @@ class Master:
                     return doc.get("caption")
             doc = await self.caption_format.find_one({"_id": "caption_format"})
             return doc.get("caption") if doc else None
-        except Exception as e:
+        except Exception:
             return None
 
     async def set_caption(self, caption_str: str, user_id: int = None) -> bool:
@@ -448,7 +447,7 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def delete_caption(self, user_id: int = None) -> bool:
@@ -456,7 +455,7 @@ class Master:
             target_id = int(user_id) if user_id else "caption_format"
             result = await self.caption_format.delete_one({"_id": target_id})
             return result.deleted_count > 0
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_watermark(self, user_id: int = None) -> Optional[dict]:
@@ -475,7 +474,7 @@ class Master:
                     "font_size": doc.get("font_size", 20)
                 }
             return None
-        except Exception as e:
+        except Exception:
             return None
 
     async def set_watermark(self, text: str, position: str = "bottom-right",
@@ -496,7 +495,7 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     # ==========================================
@@ -507,7 +506,7 @@ class Master:
         try:
             doc = await self.upload_data.find_one({"_id": "upload_state"})
             return doc.get("state") if doc else None
-        except Exception as e:
+        except Exception:
             return None
 
     async def set_upload_state(self, manga_id: str, manga_title: str, current_index: int, processed: int, total: int) -> bool:
@@ -526,17 +525,16 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def clear_upload_state(self) -> bool:
         try:
             result = await self.upload_data.delete_one({"_id": "upload_state"})
             return result.deleted_count > 0
-        except Exception as e:
+        except Exception:
             return False
 
-    # PREMIUM FIX: Added message_id parameter to bridge with File Store
     async def manga_store_data(self, chapter_id: str, manga_id: str, manga_title: str, chapter_number: str, file_id: str = None, message_id: int = None) -> bool:
         try:
             chapter_data = {
@@ -554,14 +552,14 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def is_chapter_uploaded(self, chapter_id: str) -> bool:
         try:
             chapter = await self.manga_chapters.find_one({"_id": chapter_id})
             return bool(chapter)
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_uploaded_chapters_bulk(self, chapter_ids: List[str]) -> set:
@@ -572,7 +570,6 @@ class Master:
         try:
             if not chapter_ids:
                 return set()
-            # 1 single request to DB using the $in operator
             cursor = self.manga_chapters.find({"_id": {"$in": chapter_ids}}, {"_id": 1})
             uploaded = await cursor.to_list(length=len(chapter_ids))
             return {doc["_id"] for doc in uploaded}
@@ -584,15 +581,14 @@ class Master:
         try:
             chapter = await self.manga_chapters.find_one({"_id": chapter_id})
             return chapter.get("file_id") if chapter else None
-        except Exception as e:
+        except Exception:
             return None
 
-    # Helper function for File Store bot to retrieve message_id
     async def get_chapter_message_id(self, chapter_id: str) -> Optional[int]:
         try:
             chapter = await self.manga_chapters.find_one({"_id": chapter_id})
             return chapter.get("message_id") if chapter else None
-        except Exception as e:
+        except Exception:
             return None
 
     async def get_uploaded_chapters(self, manga_id: Optional[str] = None, limit: int = 100) -> List[dict]:
@@ -600,15 +596,23 @@ class Master:
             query = {"manga_id": manga_id} if manga_id else {}
             cursor = self.manga_chapters.find(query).sort("uploaded_at", -1).limit(limit)
             return await cursor.to_list(length=limit)
-        except Exception as e:
+        except Exception:
             return []
 
     async def delete_chapter_record(self, chapter_id: str) -> bool:
         try:
             result = await self.manga_chapters.delete_one({"_id": chapter_id})
             return result.deleted_count > 0
-        except Exception as e:
+        except Exception:
             return False
+
+    async def clear_manga_chapters(self, manga_id: str) -> int:
+        """Deletes all stored chapter records for a specific manga_id."""
+        try:
+            result = await self.manga_chapters.delete_many({"manga_id": manga_id})
+            return result.deleted_count
+        except Exception:
+            return 0
 
     async def cleanup_old_chapters(self, days: int = 30) -> int:
         try:
@@ -617,13 +621,13 @@ class Master:
                 "uploaded_at": {"$lt": cutoff_date}
             })
             return result.deleted_count
-        except Exception as e:
+        except Exception:
             return 0
 
     async def get_chapter_count(self) -> int:
         try:
             return await self.manga_chapters.count_documents({})
-        except Exception as e:
+        except Exception:
             return 0
 
     async def cache_manga_search(self, manga_id: str, data: dict, ttl: int = 3600):
@@ -640,7 +644,7 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_cached_manga(self, manga_id: str):
@@ -649,7 +653,7 @@ class Master:
             if result and result.get("expires_at") > datetime.utcnow():
                 return result.get("data")
             return None
-        except Exception as e:
+        except Exception:
             return None
 
     async def set_temp_cache(self, key: str, value, ttl: int = 86400) -> bool:
@@ -671,7 +675,7 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_temp_cache(self, key: str):
@@ -680,14 +684,14 @@ class Master:
             if doc and doc.get("expires_at") and doc["expires_at"] > datetime.utcnow():
                 return doc.get("value")
             return None
-        except Exception as e:
+        except Exception:
             return None
 
     async def get_monitoring_status(self) -> bool:
         try:
             doc = await self.database['bot_settings'].find_one({"_id": "monitoring_status"})
             return doc.get("enabled", True) if doc else True
-        except Exception as e:
+        except Exception:
             return True
 
     async def set_monitoring_status(self, enabled: bool) -> bool:
@@ -698,14 +702,14 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_config(self, key: str, default=None):
         try:
             doc = await self.database['bot_config'].find_one({"_id": key})
             return doc.get("value", default) if doc else default
-        except Exception as e:
+        except Exception:
             return default
 
     async def set_config(self, key: str, value):
@@ -716,14 +720,14 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_auto_update_channels(self) -> List[dict]:
         try:
             cursor = self.database['auto_update_channels'].find({})
             return await cursor.to_list(None)
-        except Exception as e:
+        except Exception:
             return []
 
     async def add_auto_update_channel(self, channel_id: int, title: str) -> bool:
@@ -734,28 +738,28 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def remove_auto_update_channel(self, channel_id: int) -> bool:
         try:
             res = await self.database['auto_update_channels'].delete_one({"_id": channel_id})
             return res.deleted_count > 0
-        except Exception as e:
+        except Exception:
             return False
 
     async def clear_auto_update_channels(self) -> bool:
         try:
             await self.database['auto_update_channels'].delete_many({})
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_ui_text(self, key: str, default: str) -> str:
         try:
             doc = await self.database['ui_texts'].find_one({"_id": key})
             return doc.get("text", default) if doc else default
-        except Exception as e:
+        except Exception:
             return default
 
     async def set_ui_text(self, key: str, text: str) -> bool:
@@ -766,14 +770,14 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     async def get_ui_photo(self, key: str) -> Optional[str]:
         try:
             doc = await self.database['ui_photos'].find_one({"_id": key})
             return doc.get("file_id") if doc else None
-        except Exception as e:
+        except Exception:
             return None
 
     async def set_ui_photo(self, key: str, file_id: str) -> bool:
@@ -784,19 +788,31 @@ class Master:
                 upsert=True
             )
             return True
-        except Exception as e:
+        except Exception:
             return False
 
     # ==========================================
     # ◈ DROP & GO QUEUE SYSTEM (Smart Scheduler)
     # ==========================================
 
-    async def add_to_queue(self, manga_link: str, banner_file_id: str) -> bool:
-        """Saves the MangaDex link and uploaded Banner Image to the Queue."""
+    async def add_to_queue(
+        self,
+        manga_link: str,
+        banner_file_id: str = "",
+        force_rescrape: bool = False,
+        ch_start: Optional[float] = None,
+        ch_end: Optional[float] = None,
+        priority: int = 0,
+    ) -> bool:
+        """Saves a manga link to the Queue (supports optional /rescrape flags & range)."""
         try:
             await self.post_queue.insert_one({
                 "manga_link": manga_link,
                 "banner_file_id": banner_file_id,
+                "force_rescrape": bool(force_rescrape),
+                "ch_start": ch_start,
+                "ch_end": ch_end,
+                "priority": int(priority),
                 "added_at": datetime.utcnow()
             })
             return True
@@ -805,12 +821,11 @@ class Master:
             return False
 
     async def get_next_in_queue(self) -> Optional[dict]:
-        """Fetches the oldest post waiting in the queue."""
+        """Fetches the highest-priority / oldest post waiting in the queue."""
         try:
-            # Sort by added_at (1) means oldest first (First In, First Out)
-            doc = await self.post_queue.find_one({}, sort=[("added_at", 1)])
+            doc = await self.post_queue.find_one({}, sort=[("priority", -1), ("added_at", 1)])
             return doc
-        except Exception as e:
+        except Exception:
             return None
 
     async def remove_from_queue(self, doc_id) -> bool:
