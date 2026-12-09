@@ -11,7 +11,8 @@ import logging
 import gc
 import re
 from pathlib import Path
-from datetime import datetime
+from typing import Optional
+from PIL import Image, ImageOps
 
 if sys.platform.startswith('win'):
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
@@ -45,6 +46,68 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+PDF_DUMP_CAPTION = "𝗠𝗔𝗜𝗡 𝗖𝗛𝗔𝗡𝗡𝗘𝗟 : @ManhwaFlixHub"
+MAX_THUMB_BYTES = 200 * 1024  # 200 KB Telegram thumbnail cap
+
+
+def _format_clean_pdf_filename(manga_title: str, chapter_num: str, ext: str = ".pdf") -> str:
+    """Build sanitized `[Ch-{chapter_num}] {series_title}.pdf` without extra tags or brackets."""
+    clean_chap = re.sub(r'[^0-9A-Za-z._-]+', '', str(chapter_num or '0')).strip() or "0"
+    clean_title = re.sub(r'\[[^\]]*\]', '', str(manga_title or 'Unknown'))
+    clean_title = re.sub(r'@\S+', '', clean_title)
+    clean_title = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', '', clean_title)
+    clean_title = " ".join(clean_title.split()).strip(" .-_") or "Unknown"
+
+    prefix = f"[Ch-{clean_chap}] "
+    max_title_len = max(20, 140 - len(prefix) - len(ext))
+    clean_title = clean_title[:max_title_len].rstrip(" .-_")
+    return f"{prefix}{clean_title}{ext}"
+
+
+def _build_pdf_thumbnail(cover_path: Path, out_path: Path) -> Optional[Path]:
+    """Resize/compress the manhwa's cover to a 320x320 JPEG (<= 200 KB) inside closed contexts."""
+    if not cover_path or not cover_path.exists():
+        return None
+
+    fitted = None
+    try:
+        with Image.open(cover_path) as raw:
+            if raw.mode in ("RGBA", "LA") or (raw.mode == "P" and "transparency" in raw.info):
+                rgba = raw.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[-1])
+                rgba.close()
+                rgb = bg
+            else:
+                rgb = raw.convert("RGB")
+
+            fitted = ImageOps.fit(
+                rgb,
+                (320, 320),
+                method=Image.Resampling.LANCZOS,
+                centering=(0.5, 0.25),
+            )
+            if rgb is not raw:
+                rgb.close()
+
+            for q in (90, 82, 74, 65, 55):
+                fitted.save(out_path, "JPEG", quality=q, optimize=True)
+                if out_path.exists() and out_path.stat().st_size <= MAX_THUMB_BYTES:
+                    break
+
+        return out_path if out_path.exists() else None
+    except Exception as e:
+        logger.warning(f"Cover thumbnail generation failed, using safe fallback: {e}")
+        return None
+    finally:
+        if fitted is not None:
+            try:
+                fitted.close()
+            except Exception:
+                pass
+        gc.collect()
+
+
 class MangaDexBot:
     def __init__(self, Config):
         self.Config = Config
@@ -55,15 +118,15 @@ class MangaDexBot:
         self.state = {"uploaded_chapters": []}
         self.manga_cache = {}
         self.db_master = Seishiro
-        
+
         work_dir = Path(__file__).parent
         os.chdir(work_dir)
         self.plugins = {"root": "Plugins"}
 
-        self.upload_channel_id = None 
-        self.dump_channel_id = None 
+        self.upload_channel_id = None
+        self.dump_channel_id = None
         self.filename_format = Config.DEFAULT_FILENAME_FORMAT
-        self.has_custom_thumbnail = False  
+        self.has_custom_thumbnail = False
 
         self.telegram = PyrogramHandler(
             Config.API_ID, Config.API_HASH, Config.BOT_TOKEN,
@@ -197,7 +260,7 @@ class MangaDexBot:
         except Exception:
             pass
 
-    def _safe_cleanup(self, chapter_dir, file_path, thumb_path, collage_path=None):
+    def _safe_cleanup(self, chapter_dir, file_path, thumb_path, collage_path=None, cover_path=None):
         try:
             if chapter_dir and chapter_dir.exists():
                 shutil.rmtree(chapter_dir, ignore_errors=True)
@@ -207,6 +270,8 @@ class MangaDexBot:
                 thumb_path.unlink(missing_ok=True)
             if collage_path and collage_path.exists():
                 collage_path.unlink(missing_ok=True)
+            if cover_path and cover_path.exists():
+                cover_path.unlink(missing_ok=True)
         except Exception:
             pass
 
@@ -225,7 +290,8 @@ class MangaDexBot:
         chapter_dir = None
         file_path = None
         thumb_path = None
-        collage_path = None 
+        collage_path = None
+        cover_path = None
 
         try:
             if not batch_mode:
@@ -234,18 +300,18 @@ class MangaDexBot:
             manga_id = chapter.get('manga_id')
             manga_title = chapter.get('manga_title', 'Unknown')
             chapter_id = chapter.get('id')
-            chapter_url = chapter.get('url', chapter.get('id')) 
-            chapter_num = chapter.get('number') or chapter.get('chapter') or '0'
+            chapter_url = chapter.get('url', chapter.get('id'))
+            chapter_num = str(chapter.get('number') or chapter.get('chapter') or '0').strip()
             chapter_title_str = chapter.get('title') or ''
 
             logger.info(f"\n{'='*60}\nProcessing: {manga_title} - Ch {chapter_num}\n{'='*60}")
-            
+
             last_update_time = 0
             async def progress_hook(current, total, action="Processing"):
                 nonlocal last_update_time
                 import time
                 is_complete = (current == total)
-                if not is_complete and time.time() - last_update_time < 3: 
+                if not is_complete and time.time() - last_update_time < 3:
                     return
                 last_update_time = time.time()
                 idx = 1 if action == "Uploading" else 0
@@ -253,7 +319,7 @@ class MangaDexBot:
                 await self.db_master.set_upload_state(manga_id, display_title, idx, current, total)
 
             source = await self.db_master.get_config('manga_source', 'mangadex')
-            
+
             if manga_id not in self.manga_cache:
                 api_instance = self.get_api_instance(source)
                 try:
@@ -262,7 +328,7 @@ class MangaDexBot:
                             info = await api.get_manga_info(manga_id)
                     else:
                         info = await api_instance.get_manga_info(manga_id)
-                        
+
                     if info:
                         self.manga_cache[manga_id] = info
                         await self.save_cache()
@@ -274,9 +340,9 @@ class MangaDexBot:
 
             api_instance = self.get_api_instance(source)
             images = []
-            
+
             images_arg = chapter_id if isinstance(api_instance, (MangaDexAPI, Hentai20API)) else chapter_url
-            
+
             if hasattr(api_instance, '__aenter__'):
                 async with api_instance as api:
                     images = await api.get_chapter_images(images_arg)
@@ -288,7 +354,8 @@ class MangaDexBot:
                 return False
 
             safe_manga_id = str(manga_id).replace('/', '_').replace(':', '_')[-20:]
-            chapter_dir = self.download_dir / safe_manga_id / f"ch_{chapter_num}"
+            safe_chap_dir = re.sub(r'[^0-9A-Za-z._-]+', '_', chapter_num) or "0"
+            chapter_dir = self.download_dir / safe_manga_id / f"ch_{safe_chap_dir}"
             source_headers = getattr(api_instance, 'headers', None)
 
             async with Downloader(self.Config) as downloader:
@@ -301,27 +368,32 @@ class MangaDexBot:
                 try:
                     img_files = sorted(chapter_dir.glob("*.jpg"))
                     if img_files:
-                        c_path = chapter_dir.parent / f"collage_{chapter_num}.jpg"
+                        c_path = chapter_dir.parent / f"collage_{safe_chap_dir}.jpg"
                         success = await create_manga_collage([str(p) for p in img_files[:4]], str(c_path))
                         if success:
                             collage_path = c_path
                 except Exception:
                     pass
 
-                cover_path = chapter_dir.parent / "cover.jpg" if cover_url else None
+                # Fetch dedicated cover for this manhwa & prepare 320x320 JPEG thumbnail (<= 200 KB)
                 if cover_url:
-                    await downloader.download_cover(cover_url, cover_path, headers=source_headers)
+                    cover_path = chapter_dir.parent / "cover.jpg"
+                    if not cover_path.exists():
+                        await downloader.download_cover(cover_url, cover_path, headers=source_headers)
+                    if cover_path.exists():
+                        candidate_thumb = chapter_dir.parent / f"thumb_{safe_chap_dir}.jpg"
+                        thumb_path = await asyncio.to_thread(_build_pdf_thumbnail, cover_path, candidate_thumb)
 
                 file_type = await self.db_master.get_config("file_type", "pdf")
-                quality = await self.db_master.get_config("image_quality") 
-                pdf_password = await self.db_master.get_config("pdf_password") 
-                
+                quality = await self.db_master.get_config("image_quality")
+                pdf_password = await self.db_master.get_config("pdf_password")
+
                 banner_1_id = await self.db_master.get_config("banner_image_1")
                 banner_2_id = await self.db_master.get_config("banner_image_2")
-                
+
                 intro_path = None
                 outro_path = None
-                
+
                 if banner_1_id:
                     intro_path = chapter_dir.parent / "intro_banner.jpg"
                     try:
@@ -335,60 +407,47 @@ class MangaDexBot:
                         await self.telegram.app.download_media(banner_2_id, file_name=str(outro_path))
                     except Exception:
                         outro_path = None
-                
+
                 watermark = await self.db_master.get_watermark()
 
-                # ◈ RENDER-FREE FIX: was asyncio.to_thread(downloader.create_chapter_file, ...)
-                # create_chapter_file_async() builds the PDF/CBZ in small
-                # batches with yields in between, instead of one long
-                # uninterrupted CPU burst — so /health stays responsive
-                # even while a big (200-300 page) chapter is being built.
+                # ◈ RENDER-FREE FIX: builds seamless gap-free strips in chunks
+                # with event-loop yields so /health stays responsive on Render.
                 base_file = await downloader.create_chapter_file_async(
                     chapter_dir, manga_title, chapter_num, chapter_title_str,
                     file_type, intro_path, outro_path, quality, watermark, password=pdf_password
                 )
-                
+
                 if intro_path and intro_path.exists(): intro_path.unlink()
                 if outro_path and outro_path.exists(): outro_path.unlink()
-                
+
                 if not base_file:
                     return False
 
-                safe_manga = "".join(c for c in manga_title if c.isalnum() or c in " -_[]")
-                safe_chap = chapter_num.replace('.', '-')
-                try:
-                    final_name = self.filename_format.format(
-                        manga_name=safe_manga, chapter=safe_chap, chapter_title=chapter_title_str.strip()
-                    )
-                except KeyError:
-                    final_name = f"{safe_manga} [Ch-{safe_chap}]"
-
-                final_name = "".join(c for c in final_name if c.isalnum() or c in " -_[]()")[:150].strip()
                 ext = ".cbz" if file_type.lower() == "cbz" else ".pdf"
-                if not final_name.lower().endswith(ext):
-                    final_name += ext
-                    
+                final_name = _format_clean_pdf_filename(manga_title, chapter_num, ext)
+
                 file_path = chapter_dir.parent / final_name
                 if base_file != file_path:
+                    if file_path.exists():
+                        file_path.unlink(missing_ok=True)
                     base_file.rename(file_path)
 
-                thumb_path = cover_path if cover_path and cover_path.exists() else None
-                storage_caption = f"{final_name}\n{manga_title} - Ch {chapter_num}"
-                
+                storage_caption = PDF_DUMP_CAPTION
+
                 target_dump = self.dump_channel_id if self.dump_channel_id else self.upload_channel_id
                 if not target_dump:
                     logger.error("No Dump or Update channel set in Bot!")
                     return False
-                    
+
                 original_cid = self.telegram.channel_id
                 self.telegram.channel_id = target_dump
 
                 async def ul_progress(curr, tot):
                     await progress_hook(curr, tot, "Uploading")
-                
+
                 upload_result = await self.telegram.upload_chapter(file_path, storage_caption, thumb_path, ul_progress)
-                self.telegram.channel_id = original_cid 
-                
+                self.telegram.channel_id = original_cid
+
                 if not upload_result:
                     return False
 
@@ -398,10 +457,12 @@ class MangaDexBot:
                 if not batch_mode:
                     if collage_path and collage_path.exists():
                         post_photo = str(collage_path)
+                    elif cover_path and cover_path.exists():
+                        post_photo = str(cover_path)
                     else:
                         post_photo = str(thumb_path) if thumb_path else None
-                        
-                    caption = f"<blockquote><b>{manga_title}</b></blockquote>\n\n<blockquote><i>Ch {chapter_num}</i></blockquote>"
+
+                    caption = f"<blockquote><b>{html.escape(str(manga_title))}</b></blockquote>\n\n<blockquote><i>Ch {html.escape(str(chapter_num))}</i></blockquote>"
                     if self.upload_channel_id:
                         me = await self.telegram.app.get_me()
                         await self.telegram.send_post(
@@ -421,18 +482,22 @@ class MangaDexBot:
         finally:
             await self.db_master.clear_upload_state()
             try:
-                await asyncio.to_thread(self._safe_cleanup, chapter_dir, file_path, thumb_path, collage_path)
+                cleanup_cover = cover_path if not batch_mode else None
+                await asyncio.to_thread(
+                    self._safe_cleanup, chapter_dir, file_path, thumb_path, collage_path, cleanup_cover
+                )
             except Exception:
                 pass
+            gc.collect()
 
     # ==========================================
     # ◈ THE SMART SCHEDULER (QUEUE PROCESSOR)
     # ==========================================
-    
+
     async def process_queue_item(self, item: dict) -> bool:
         if self.processing:
             return False
-            
+
         self.processing = True
         temp_cover_path = None
         banner_bio = None
@@ -440,7 +505,7 @@ class MangaDexBot:
             manga_link = item.get("manga_link", "")
             banner_file_id = item.get("banner_file_id")
             doc_id = item.get("_id")
-            
+
             logger.info(f"\n{'='*60}\nProcessing from Queue: {manga_link}\n{'='*60}")
             await self.resolve_dynamic_config()
 
@@ -448,7 +513,7 @@ class MangaDexBot:
             source = "mangadex"
             manga_id = None
 
-            if "mangadex" in link_lower: 
+            if "mangadex" in link_lower:
                 source = "mangadex"
                 match = re.search(r"/title/([a-f0-9\-]+)", manga_link)
                 if match: manga_id = match.group(1)
@@ -491,7 +556,7 @@ class MangaDexBot:
 
             await self.db_master.set_config('manga_source', source)
             api_instance = self.get_api_instance(source)
-            
+
             if hasattr(api_instance, '__aenter__'):
                 async with api_instance as api:
                     info = await api.get_manga_info(manga_id)
@@ -499,10 +564,10 @@ class MangaDexBot:
             else:
                 info = await api_instance.get_manga_info(manga_id)
                 chapters_list = await api_instance.get_manga_chapters(manga_id)
-                
+
             if not info:
                 logger.error("◈ Could not fetch Manga Info from API! API returned 404 or bad link.")
-                await self.db_master.remove_from_queue(doc_id) 
+                await self.db_master.remove_from_queue(doc_id)
                 return False
 
             title = info.get('title', 'Unknown Title')
@@ -515,16 +580,16 @@ class MangaDexBot:
 
             if chapters_list:
                 logger.info(f"◈ Found {len(chapters_list)} chapters. Sorting mathematically...")
-                
+
                 def sort_key(ch):
                     try:
                         nums = re.findall(r'\d+\.?\d*', str(ch.get('chapter', '0')))
                         return float(nums[0]) if nums else 0.0
-                    except:
+                    except Exception:
                         return 0.0
-                        
+
                 chapters_list = sorted(chapters_list, key=sort_key)
-                
+
                 all_chapter_ids = []
                 for ch in chapters_list:
                     ch['manga_id'] = manga_id
@@ -534,11 +599,11 @@ class MangaDexBot:
                     all_chapter_ids.append(ch['id'])
 
                 uploaded_set = await self.db_master.get_uploaded_chapters_bulk(all_chapter_ids)
-                
+
                 skipped_count = len(uploaded_set)
                 if skipped_count > 0:
                     logger.info(f"◈ DB Bulk Engine: Skipped {skipped_count} already vaulted chapters.")
-                
+
                 for ch in chapters_list:
                     if ch['id'] not in uploaded_set:
                         await self.process_chapter(ch, batch_mode=True)
@@ -582,7 +647,7 @@ class MangaDexBot:
 
             me = await self.telegram.app.get_me()
             bot_username = me.username
-            encoded_id = encode_payload(manga_id) 
+            encoded_id = encode_payload(manga_id)
             master_link = f"https://t.me/{bot_username}?start=manga_{encoded_id}"
 
             keyboard = InlineKeyboardMarkup([
@@ -655,7 +720,7 @@ class MangaDexBot:
         while True:
             try:
                 is_on = await self.db_master.get_monitoring_status()
-                
+
                 if is_on:
                     next_item = await self.db_master.get_next_in_queue()
                     if next_item:
@@ -664,11 +729,11 @@ class MangaDexBot:
                         logger.info("Queue is empty. Waiting for Drop & Go uploads...")
                 else:
                     logger.info("Smart Auto-Post is OFF...")
-                
+
                 interval = await self.db_master.get_check_interval()
                 if not interval: interval = 300
                 await asyncio.sleep(interval)
-                
+
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -694,7 +759,7 @@ class MangaDexBot:
             pass
 
         await self.telegram.initialize()
-        
+
         try:
             await self.db_master.refresh_admins()
             await setup_bot_commands(self.telegram.app, self.Config.USER_ID, self.db_master.ADMINS)
@@ -705,11 +770,11 @@ class MangaDexBot:
 
         try:
             await self.telegram.send_notification("<b><blockquote>◈ SYSTEM ONLINE : SCHEDULER ACTIVE</blockquote></b>")
-        except:
+        except Exception:
             pass
 
         monitor_task = asyncio.create_task(self.smart_scheduler_loop())
-        
+
         try:
             await idle()
         except (KeyboardInterrupt, SystemExit):
