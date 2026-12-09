@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageColor
 import zipfile
 import re
 import io
+import img2pdf
 import pypdf
 
 from curl_cffi.requests import AsyncSession
@@ -16,9 +17,10 @@ logger = logging.getLogger(__name__)
 
 IMPERSONATE = "chrome124"
 
-# ◈ RENDER 512 MB RAM & MOBILE PDF VIEWER TUNING ◈
-TARGET_WIDTH = 800          # Uniform normalized panel width (px)
-MAX_STRIP_HEIGHT = 7000     # Safe for mobile/Telegram GPU texture limits & 512 MB RAM
+# ◈ RENDER 512 MB RAM & LOW-SIZE PDF TUNING ◈
+TARGET_WIDTH = 720          # Crisp mobile width with low RAM & ~2-4 MB PDFs
+MAX_STRIP_HEIGHT = 12000    # Tall 0px-gap strips (~25 MB peak RGB RAM per strip)
+DEFAULT_JPEG_QUALITY = 75   # Balanced visual clarity & compact file size
 CBZ_BATCH_SIZE = 15
 YIELD_PAUSE = 0.25          # Event-loop yield between strips/batches
 
@@ -27,7 +29,7 @@ class Downloader:
     def __init__(self, Config):
         self.Config = Config
         self.session = None
-        self._font_cache = {}  # ◈ avoid re-reading the font file off disk every image
+        self._font_cache = {}
 
     async def __aenter__(self):
         self.session = AsyncSession(
@@ -96,7 +98,6 @@ class Downloader:
 
     async def download_images(self, urls: List[str], output_dir: Path, progress_callback=None, headers: dict = None) -> bool:
         output_dir.mkdir(parents=True, exist_ok=True)
-        # ◈ SMART FIX: Reduced batch size to 5 to prevent memory flooding
         batch_size = 5
         successful = 0
 
@@ -203,15 +204,12 @@ class Downloader:
             return False
 
     # ==========================================
-    # ◈ SEAMLESS 0px-GAP STRIP ENGINE
+    # ◈ DISK-STREAMED 0px-GAP JPEG + IMG2PDF ENGINE
     # ==========================================
 
     @staticmethod
     def _to_safe_rgb(raw: Image.Image) -> Image.Image:
-        """
-        Convert any PIL image safely to RGB while its file handle is open.
-        Composites RGBA/LA/transparent-P onto solid white so pages never render blank/black.
-        """
+        """Convert any PIL image safely to RGB while its file handle is open."""
         if raw.mode == "RGB":
             raw.load()
             return raw
@@ -230,7 +228,6 @@ class Downloader:
         """
         Header-only layout pass (zero pixel RAM).
         Groups consecutive panels with 0px gap into strips <= MAX_STRIP_HEIGHT.
-        Starts a new strip before overflowing so normal panels are never sliced mid-bubble.
         """
         Image.MAX_IMAGE_PIXELS = None
         strips: List[Tuple[int, List[Tuple[Path, int, int, int]]]] = []
@@ -248,7 +245,6 @@ class Downloader:
                 logger.error(f"Skipping unreadable image {path.name}: {e}")
                 continue
 
-            # Normal panel: fits inside a single strip without slicing
             if scaled_h <= MAX_STRIP_HEIGHT:
                 if current_h > 0 and (current_h + scaled_h) > MAX_STRIP_HEIGHT:
                     strips.append((current_h, current_items))
@@ -259,7 +255,6 @@ class Downloader:
                 current_h += scaled_h
                 continue
 
-            # Ultra-tall single image (> MAX_STRIP_HEIGHT): flush current strip, then slice cleanly
             if current_items and current_h > 0:
                 strips.append((current_h, current_items))
                 current_items = []
@@ -275,7 +270,7 @@ class Downloader:
 
         return strips
 
-    def _render_strip_to_pdf(
+    def _render_strip_to_jpeg(
         self,
         strip_idx: int,
         strip_h: int,
@@ -285,8 +280,8 @@ class Downloader:
         watermark: dict = None,
     ) -> Optional[Path]:
         """
-        Stitch one 800px-wide seamless strip (0px gap) inside open Image contexts
-        and write a single-page temporary PDF.
+        Stitch one 720px-wide seamless strip (0px gap) and save directly to disk
+        as a compressed JPEG. Frees all PIL memory immediately.
         """
         canvas = None
         pasted_count = 0
@@ -337,16 +332,15 @@ class Downloader:
                             pass
 
             if pasted_count == 0 or y_cursor == 0:
-                logger.error(f"Strip {strip_idx} had 0 valid panels; skipping blank page.")
+                logger.error(f"Strip {strip_idx} had 0 valid panels; skipping blank strip.")
                 return None
 
-            # Trim unused white space if any panel in this strip failed to load
             final_canvas = canvas.crop((0, 0, TARGET_WIDTH, y_cursor)) if y_cursor < strip_h else canvas
-            t_pdf = out_dir / f"strip_{strip_idx:03d}.pdf"
-            final_canvas.save(t_pdf, "PDF", resolution=150.0, quality=quality, optimize=True)
+            t_jpg = out_dir / f"strip_{strip_idx:03d}.jpg"
+            final_canvas.save(t_jpg, format="JPEG", quality=quality, optimize=True)
             if final_canvas is not canvas:
                 final_canvas.close()
-            return t_pdf
+            return t_jpg
         except Exception as e:
             logger.error(f"Strip {strip_idx} render failed: {e}")
             return None
@@ -356,6 +350,22 @@ class Downloader:
                     canvas.close()
                 except Exception:
                     pass
+            gc.collect()
+
+    @staticmethod
+    def _assemble_pdf_from_jpegs(jpeg_paths: List[Path], pdf_path: Path) -> bool:
+        """Losslessly wrap saved JPEG strips into a zero-margin PDF via img2pdf."""
+        try:
+            str_paths = [str(p) for p in jpeg_paths if p.exists()]
+            if not str_paths:
+                return False
+            with open(pdf_path, "wb") as f:
+                f.write(img2pdf.convert(str_paths))
+            return pdf_path.exists()
+        except Exception as e:
+            logger.error(f"img2pdf assembly failed: {e}")
+            return False
+        finally:
             gc.collect()
 
     @staticmethod
@@ -369,7 +379,7 @@ class Downloader:
         return chapter_dir.parent / f"{safe_name}.pdf"
 
     # ==========================================
-    # ◈ LEGACY (SINGLE-BURST) CREATORS
+    # ◈ LEGACY (SYNC) CREATORS
     # ==========================================
 
     def create_cbz(self, chapter_dir: Path, manga_title: str, chapter_num: str, chapter_title: str, intro: Path = None, outro: Path = None, quality: int = None) -> Optional[Path]:
@@ -419,8 +429,7 @@ class Downloader:
         return self.create_pdf_v2(chapter_dir, manga_title, chapter_num, chapter_title, intro, outro, quality, watermark, password=password)
 
     def create_pdf_v2(self, chapter_dir: Path, manga_title: str, chapter_num: str, chapter_title: str, intro: Path = None, outro: Path = None, quality: int = None, watermark: dict = None, password: str = None) -> Optional[Path]:
-        writer = pypdf.PdfWriter()
-        temp_files: List[Path] = []
+        temp_jpegs: List[Path] = []
         try:
             pdf_path = self._build_base_pdf_path(chapter_dir, manga_title, chapter_num, chapter_title)
             img_files = sorted(chapter_dir.glob("*.jpg"))
@@ -436,35 +445,27 @@ class Downloader:
             if not strips:
                 return None
 
-            q = quality if quality is not None else 82
+            q = quality if quality is not None else DEFAULT_JPEG_QUALITY
             for idx, (strip_h, items) in enumerate(strips):
-                t_pdf = self._render_strip_to_pdf(idx, strip_h, items, chapter_dir.parent, q, watermark)
-                if t_pdf and t_pdf.exists():
-                    writer.append(str(t_pdf))
-                    temp_files.append(t_pdf)
+                t_jpg = self._render_strip_to_jpeg(idx, strip_h, items, chapter_dir.parent, q, watermark)
+                if t_jpg and t_jpg.exists():
+                    temp_jpegs.append(t_jpg)
 
-            if not temp_files:
+            if not self._assemble_pdf_from_jpegs(temp_jpegs, pdf_path):
                 return None
 
             if password:
-                writer.encrypt(password)
-
-            with open(pdf_path, "wb") as f:
-                writer.write(f)
+                self.apply_password(pdf_path, password)
 
             return pdf_path
         except Exception as e:
             logger.error(f"PDF Streaming Engine failed: {e}")
             return None
         finally:
-            try:
-                writer.close()
-            except Exception:
-                pass
-            for tf in temp_files:
-                if tf.exists():
+            for tj in temp_jpegs:
+                if tj.exists():
                     try:
-                        tf.unlink()
+                        tj.unlink()
                     except Exception:
                         pass
             gc.collect()
@@ -485,9 +486,8 @@ class Downloader:
         watermark: dict = None,
         password: str = None,
     ) -> Optional[Path]:
-        """Seamless gap-free PDF builder that yields between strips for Render 512 MB RAM."""
-        writer = pypdf.PdfWriter()
-        all_temp_files: List[Path] = []
+        """Disk-streamed seamless PDF builder using 720px JPEG strips + img2pdf."""
+        temp_jpegs: List[Path] = []
         try:
             pdf_path = self._build_base_pdf_path(chapter_dir, manga_title, chapter_num, chapter_title)
             img_files = sorted(chapter_dir.glob("*.jpg"))
@@ -503,39 +503,31 @@ class Downloader:
             if not strips:
                 return None
 
-            q = quality if quality is not None else 82
+            q = quality if quality is not None else DEFAULT_JPEG_QUALITY
             for idx, (strip_h, items) in enumerate(strips):
-                t_pdf = await asyncio.to_thread(
-                    self._render_strip_to_pdf, idx, strip_h, items, chapter_dir.parent, q, watermark
+                t_jpg = await asyncio.to_thread(
+                    self._render_strip_to_jpeg, idx, strip_h, items, chapter_dir.parent, q, watermark
                 )
-                if t_pdf and t_pdf.exists():
-                    writer.append(str(t_pdf))
-                    all_temp_files.append(t_pdf)
-                # ◈ Give the event loop (health route included) a turn
+                if t_jpg and t_jpg.exists():
+                    temp_jpegs.append(t_jpg)
                 await asyncio.sleep(YIELD_PAUSE)
 
-            if not all_temp_files:
+            assembled = await asyncio.to_thread(self._assemble_pdf_from_jpegs, temp_jpegs, pdf_path)
+            if not assembled:
                 return None
 
             if password:
-                writer.encrypt(password)
-
-            with open(pdf_path, "wb") as f:
-                writer.write(f)
+                await asyncio.to_thread(self.apply_password, pdf_path, password)
 
             return pdf_path
         except Exception as e:
             logger.error(f"Chunked PDF Engine failed: {e}")
             return None
         finally:
-            try:
-                writer.close()
-            except Exception:
-                pass
-            for tf in all_temp_files:
-                if tf.exists():
+            for tj in temp_jpegs:
+                if tj.exists():
                     try:
-                        tf.unlink()
+                        tj.unlink()
                     except Exception:
                         pass
             gc.collect()

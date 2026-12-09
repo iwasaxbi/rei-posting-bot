@@ -3,6 +3,7 @@ TgCrypto
 aiofiles
 beautifulsoup4
 pillow
+img2pdf
 pyrofork
 motor
 flask
