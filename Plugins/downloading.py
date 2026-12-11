@@ -18,13 +18,13 @@ logger = logging.getLogger(__name__)
 IMPERSONATE = "chrome124"
 
 # ◈ RENDER 512 MB RAM & MOBILE-GRADE PDF TUNING ◈
-TARGET_WIDTH = 800          # Crisp mobile webtoon width (px)
+TARGET_WIDTH = 760          # Crisp mobile webtoon width (px)
 MIN_SPLIT_HEIGHT = 10000    # Start scanning for a blank row here
-MAX_STRIP_HEIGHT = 12000    # Hard ceiling if a scene has no blank gap
+MAX_STRIP_HEIGHT = 13000    # Hard ceiling if a scene has no blank gap
 BLANK_ROW_TOLERANCE = 12    # Max grayscale variance for a uniform blank row
-MIN_JPEG_QUALITY = 75
-MAX_JPEG_QUALITY = 80
-DEFAULT_JPEG_QUALITY = 80
+MIN_JPEG_QUALITY = 72
+MAX_JPEG_QUALITY = 78
+DEFAULT_JPEG_QUALITY = 76
 CBZ_BATCH_SIZE = 15
 YIELD_PAUSE = 0.25          # Event-loop yield between strips/batches
 
@@ -213,7 +213,7 @@ class Downloader:
 
     @staticmethod
     def _resolve_jpeg_quality(quality: Optional[int]) -> int:
-        """Clamp JPEG quality to [75, 80] so DB overrides cannot bloat PDFs."""
+        """Clamp JPEG quality to [72, 78] so DB overrides cannot bloat PDFs."""
         if quality is None:
             return DEFAULT_JPEG_QUALITY
         try:
@@ -279,7 +279,7 @@ class Downloader:
         return scan_end
 
     def _load_normalized_panel(self, img_path: Path, watermark: dict = None) -> Optional[Image.Image]:
-        """Load one panel, convert safely to RGB, resize to 800px width, and close source."""
+        """Load one panel, convert safely to RGB, resize to 760px width, and close source."""
         rgb_img = None
         resized = None
         try:
@@ -314,7 +314,7 @@ class Downloader:
 
     @staticmethod
     def _stitch_vertical(parts: List[Image.Image]) -> Image.Image:
-        """Stitch a list of 800px-wide images vertically with 0px gap."""
+        """Stitch a list of 760px-wide images vertically with 0px gap."""
         total_h = sum(p.height for p in parts)
         canvas = Image.new("RGB", (TARGET_WIDTH, total_h), (255, 255, 255))
         y = 0
