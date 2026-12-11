@@ -3,6 +3,7 @@ import os
 # Fix for ModuleNotFoundError: Tell Python to search for modules in the current directory
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
+import ctypes
 import html
 import json
 import asyncio
@@ -49,6 +50,16 @@ logger = logging.getLogger(__name__)
 MAX_THUMB_BYTES = 200 * 1024  # 200 KB Telegram thumbnail cap (still used by public-post thumb fallback)
 
 
+def _trim_memory():
+    """Run Python GC and return freed heap pages to Linux OS immediately."""
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+
 def _format_clean_pdf_filename(manga_title: str, chapter_num: str, ext: str = ".pdf") -> str:
     """Build sanitized `Chapter {chapter_num} {series_title}.pdf` (no brackets, no channel tag)."""
     clean_chap = re.sub(r'[^0-9A-Za-z._-]+', '', str(chapter_num or '0')).strip() or "0"
@@ -64,13 +75,16 @@ def _format_clean_pdf_filename(manga_title: str, chapter_num: str, ext: str = ".
 
 
 def _build_dump_caption(manga_title: str, chapter_num: str) -> str:
-    """`<blockquote>Chapter {num} {title} — @ManhwaFlixHub</blockquote>` for the dump-channel upload."""
+    """Two separate HTML blockquotes for dump-channel PDF uploads."""
     clean_chap = re.sub(r'[^0-9A-Za-z._-]+', '', str(chapter_num or '0')).strip() or "0"
     clean_title = re.sub(r'\[[^\]]*\]', '', str(manga_title or 'Unknown'))
     clean_title = re.sub(r'@\S+', '', clean_title)
     clean_title = " ".join(clean_title.split()).strip(" .-_") or "Unknown"
     safe_title = html.escape(clean_title)
-    return f"<blockquote>Chapter {clean_chap} {safe_title} — @ManhwaFlixHub</blockquote>"
+    return (
+        f"<blockquote>CH {clean_chap} {safe_title}</blockquote>\n"
+        f"<blockquote>@ManhwaFlixHub</blockquote>"
+    )
 
 
 def _build_pdf_thumbnail(cover_path: Path, out_path: Path) -> Optional[Path]:
@@ -115,7 +129,7 @@ def _build_pdf_thumbnail(cover_path: Path, out_path: Path) -> Optional[Path]:
                 fitted.close()
             except Exception:
                 pass
-        gc.collect()
+        _trim_memory()
 
 
 class MangaDexBot:
@@ -288,7 +302,7 @@ class MangaDexBot:
             if self.download_dir.exists():
                 await asyncio.to_thread(shutil.rmtree, self.download_dir, ignore_errors=True)
                 self.download_dir.mkdir(exist_ok=True)
-                gc.collect()
+                _trim_memory()
         except Exception:
             pass
 
@@ -486,6 +500,9 @@ class MangaDexBot:
                 async def ul_progress(curr, tot):
                     await progress_hook(curr, tot, "Uploading")
 
+                # Trim freed heap pages back to OS before Pyrogram buffers the upload
+                _trim_memory()
+
                 # thumb_path intentionally None here: dump-channel document keeps Telegram's default icon.
                 upload_result = await self.telegram.upload_chapter(file_path, storage_caption, None, ul_progress)
                 self.telegram.channel_id = original_cid
@@ -533,7 +550,7 @@ class MangaDexBot:
                 )
             except Exception:
                 pass
-            gc.collect()
+            _trim_memory()
 
     # ==========================================
     # ◈ THE SMART SCHEDULER (QUEUE PROCESSOR)
