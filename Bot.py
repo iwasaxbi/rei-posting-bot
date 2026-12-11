@@ -46,26 +46,36 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-PDF_DUMP_CAPTION = "𝗠𝗔𝗜𝗡 𝗖𝗛𝗔𝗡𝗡𝗘𝗟 : @ManhwaFlixHub"
-MAX_THUMB_BYTES = 200 * 1024  # 200 KB Telegram thumbnail cap
+MAX_THUMB_BYTES = 200 * 1024  # 200 KB Telegram thumbnail cap (still used by public-post thumb fallback)
 
 
 def _format_clean_pdf_filename(manga_title: str, chapter_num: str, ext: str = ".pdf") -> str:
-    """Build sanitized `[Ch-{chapter_num}] {series_title}.pdf` without extra tags or brackets."""
+    """Build sanitized `Chapter {chapter_num} {series_title}.pdf` (no brackets, no channel tag)."""
     clean_chap = re.sub(r'[^0-9A-Za-z._-]+', '', str(chapter_num or '0')).strip() or "0"
     clean_title = re.sub(r'\[[^\]]*\]', '', str(manga_title or 'Unknown'))
     clean_title = re.sub(r'@\S+', '', clean_title)
     clean_title = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', '', clean_title)
     clean_title = " ".join(clean_title.split()).strip(" .-_") or "Unknown"
 
-    prefix = f"[Ch-{clean_chap}] "
+    prefix = f"Chapter {clean_chap} "
     max_title_len = max(20, 140 - len(prefix) - len(ext))
     clean_title = clean_title[:max_title_len].rstrip(" .-_")
     return f"{prefix}{clean_title}{ext}"
 
 
+def _build_dump_caption(manga_title: str, chapter_num: str) -> str:
+    """`<blockquote>Chapter {num} {title} — @ManhwaFlixHub</blockquote>` for the dump-channel upload."""
+    clean_chap = re.sub(r'[^0-9A-Za-z._-]+', '', str(chapter_num or '0')).strip() or "0"
+    clean_title = re.sub(r'\[[^\]]*\]', '', str(manga_title or 'Unknown'))
+    clean_title = re.sub(r'@\S+', '', clean_title)
+    clean_title = " ".join(clean_title.split()).strip(" .-_") or "Unknown"
+    safe_title = html.escape(clean_title)
+    return f"<blockquote>Chapter {clean_chap} {safe_title} — @ManhwaFlixHub</blockquote>"
+
+
 def _build_pdf_thumbnail(cover_path: Path, out_path: Path) -> Optional[Path]:
-    """Resize/compress the manhwa's cover to a 320x320 JPEG (<= 200 KB) inside closed contexts."""
+    """Resize/compress the manhwa's cover to a 320x320 JPEG (<= 200 KB) inside closed contexts.
+    Kept for the public-channel post photo fallback only; NOT used for dump-channel document thumbnails."""
     if not cover_path or not cover_path.exists():
         return None
 
@@ -406,14 +416,13 @@ class MangaDexBot:
                 except Exception:
                     pass
 
-                # Fetch dedicated cover for this manhwa & prepare 320x320 JPEG thumbnail (<= 200 KB)
+                # Fetch dedicated cover for this manhwa (still used for the public-channel post photo below).
+                # NOTE: no dump-channel document thumbnail is built anymore — thumb_path stays None so the
+                # dump-channel upload shows Telegram's clean default document icon.
                 if cover_url:
                     cover_path = chapter_dir.parent / "cover.jpg"
                     if not cover_path.exists():
                         await downloader.download_cover(cover_url, cover_path, headers=source_headers)
-                    if cover_path.exists():
-                        candidate_thumb = chapter_dir.parent / f"thumb_{safe_chap_dir}.jpg"
-                        thumb_path = await asyncio.to_thread(_build_pdf_thumbnail, cover_path, candidate_thumb)
 
                 file_type = await self.db_master.get_config("file_type", "pdf")
                 quality = await self.db_master.get_config("image_quality")
@@ -464,7 +473,7 @@ class MangaDexBot:
                         file_path.unlink(missing_ok=True)
                     base_file.rename(file_path)
 
-                storage_caption = PDF_DUMP_CAPTION
+                storage_caption = _build_dump_caption(manga_title, chapter_num)
 
                 target_dump = self.dump_channel_id if self.dump_channel_id else self.upload_channel_id
                 if not target_dump:
@@ -477,7 +486,8 @@ class MangaDexBot:
                 async def ul_progress(curr, tot):
                     await progress_hook(curr, tot, "Uploading")
 
-                upload_result = await self.telegram.upload_chapter(file_path, storage_caption, thumb_path, ul_progress)
+                # thumb_path intentionally None here: dump-channel document keeps Telegram's default icon.
+                upload_result = await self.telegram.upload_chapter(file_path, storage_caption, None, ul_progress)
                 self.telegram.channel_id = original_cid
 
                 if not upload_result:
@@ -492,7 +502,7 @@ class MangaDexBot:
                     elif cover_path and cover_path.exists():
                         post_photo = str(cover_path)
                     else:
-                        post_photo = str(thumb_path) if thumb_path else None
+                        post_photo = None
 
                     caption = f"<blockquote><b>{html.escape(str(manga_title))}</b></blockquote>\n\n<blockquote><i>Ch {html.escape(str(chapter_num))}</i></blockquote>"
                     if self.upload_channel_id:
