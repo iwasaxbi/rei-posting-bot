@@ -1,7 +1,9 @@
 import logging
 import asyncio
 import aiofiles
+import ctypes
 import gc
+import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont, ImageColor
@@ -17,16 +19,29 @@ logger = logging.getLogger(__name__)
 
 IMPERSONATE = "chrome124"
 
-# ◈ RENDER 512 MB RAM & MOBILE-GRADE PDF TUNING ◈
-TARGET_WIDTH = 760          # Crisp mobile webtoon width (px)
-MIN_SPLIT_HEIGHT = 10000    # Start scanning for a blank row here
-MAX_STRIP_HEIGHT = 13000    # Hard ceiling if a scene has no blank gap
-BLANK_ROW_TOLERANCE = 12    # Max grayscale variance for a uniform blank row
-MIN_JPEG_QUALITY = 72
-MAX_JPEG_QUALITY = 78
-DEFAULT_JPEG_QUALITY = 76
+# ◈ RENDER 512 MB RAM & 7.5 MB HARD-CAP PDF TUNING ◈
+TARGET_WIDTH = 680                 # Pass 1 crisp mobile width (px)
+FALLBACK_WIDTH = 640               # Pass 2 fallback width if > 7.5 MB
+MIN_SPLIT_HEIGHT = 6500            # Start scanning for a blank row here
+MAX_STRIP_HEIGHT = 8000            # Hard ceiling if a scene has no blank gap
+BLANK_ROW_TOLERANCE = 12           # Max grayscale variance for a uniform blank row
+MIN_JPEG_QUALITY = 58
+MAX_JPEG_QUALITY = 72
+DEFAULT_JPEG_QUALITY = 68          # Pass 1 default JPEG quality
+FALLBACK_JPEG_QUALITY = 62         # Pass 2 fallback JPEG quality
+PDF_SIZE_CAP_BYTES = int(7.5 * 1024 * 1024)  # 7.5 MB hard ceiling
 CBZ_BATCH_SIZE = 15
-YIELD_PAUSE = 0.25          # Event-loop yield between strips/batches
+YIELD_PAUSE = 0.25                 # Event-loop yield between strips/batches
+
+
+def _trim_memory():
+    """Run Python GC and return freed heap pages to Linux OS immediately."""
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
 
 
 class Downloader:
@@ -120,7 +135,7 @@ class Downloader:
                 except Exception:
                     pass
 
-            gc.collect()
+            _trim_memory()
             await asyncio.sleep(0.5)
 
         success_rate = successful / len(urls)
@@ -213,7 +228,7 @@ class Downloader:
 
     @staticmethod
     def _resolve_jpeg_quality(quality: Optional[int]) -> int:
-        """Clamp JPEG quality to [72, 78] so DB overrides cannot bloat PDFs."""
+        """Clamp JPEG quality to [58, 72] so DB overrides cannot bloat PDFs."""
         if quality is None:
             return DEFAULT_JPEG_QUALITY
         try:
@@ -278,8 +293,8 @@ class Downloader:
 
         return scan_end
 
-    def _load_normalized_panel(self, img_path: Path, watermark: dict = None) -> Optional[Image.Image]:
-        """Load one panel, convert safely to RGB, resize to 760px width, and close source."""
+    def _load_normalized_panel(self, img_path: Path, target_width: int, watermark: dict = None) -> Optional[Image.Image]:
+        """Load one panel, convert safely to RGB, resize to target_width, and close source."""
         rgb_img = None
         resized = None
         try:
@@ -289,9 +304,9 @@ class Downloader:
                 if rgb_img.width <= 0 or rgb_img.height <= 0:
                     return None
 
-                if rgb_img.width != TARGET_WIDTH:
-                    scaled_h = max(1, int(round(rgb_img.height * (TARGET_WIDTH / rgb_img.width))))
-                    resized = rgb_img.resize((TARGET_WIDTH, scaled_h), Image.Resampling.LANCZOS)
+                if rgb_img.width != target_width:
+                    scaled_h = max(1, int(round(rgb_img.height * (target_width / rgb_img.width))))
+                    resized = rgb_img.resize((target_width, scaled_h), Image.Resampling.LANCZOS)
                     rgb_img.close()
                     rgb_img = None
                     panel = resized
@@ -313,10 +328,10 @@ class Downloader:
             return None
 
     @staticmethod
-    def _stitch_vertical(parts: List[Image.Image]) -> Image.Image:
-        """Stitch a list of 760px-wide images vertically with 0px gap."""
+    def _stitch_vertical(parts: List[Image.Image], target_width: int) -> Image.Image:
+        """Stitch a list of target_width images vertically with 0px gap."""
         total_h = sum(p.height for p in parts)
-        canvas = Image.new("RGB", (TARGET_WIDTH, total_h), (255, 255, 255))
+        canvas = Image.new("RGB", (target_width, total_h), (255, 255, 255))
         y = 0
         for p in parts:
             canvas.paste(p, (0, y))
@@ -326,7 +341,7 @@ class Downloader:
     @staticmethod
     def _save_strip_jpeg(img: Image.Image, out_dir: Path, strip_idx: int, quality: int) -> Path:
         t_jpg = out_dir / f"strip_{strip_idx:03d}.jpg"
-        img.save(t_jpg, format="JPEG", quality=quality, optimize=True)
+        img.save(t_jpg, format="JPEG", quality=quality, optimize=False)
         return t_jpg
 
     def _consume_panel_into_strips(
@@ -336,6 +351,7 @@ class Downloader:
         pending_h: int,
         strip_idx: int,
         out_dir: Path,
+        target_width: int,
         quality: int,
         watermark: dict = None,
     ) -> Tuple[List[Image.Image], int, int, List[Path]]:
@@ -344,7 +360,7 @@ class Downloader:
         completed smart-split JPEG strips to disk immediately.
         """
         emitted: List[Path] = []
-        panel = self._load_normalized_panel(img_path, watermark=watermark)
+        panel = self._load_normalized_panel(img_path, target_width=target_width, watermark=watermark)
         if panel is None:
             return pending, pending_h, strip_idx, emitted
 
@@ -352,7 +368,7 @@ class Downloader:
         pending_h += panel.height
 
         while pending_h >= MAX_STRIP_HEIGHT:
-            canvas = self._stitch_vertical(pending)
+            canvas = self._stitch_vertical(pending, target_width)
             for p in pending:
                 try:
                     p.close()
@@ -361,13 +377,13 @@ class Downloader:
             pending = []
 
             split_y = self._find_smart_split_y(canvas)
-            top_strip = canvas.crop((0, 0, TARGET_WIDTH, split_y))
+            top_strip = canvas.crop((0, 0, target_width, split_y))
             emitted.append(self._save_strip_jpeg(top_strip, out_dir, strip_idx, quality))
             strip_idx += 1
             top_strip.close()
 
             if split_y < canvas.height:
-                remainder = canvas.crop((0, split_y, TARGET_WIDTH, canvas.height))
+                remainder = canvas.crop((0, split_y, target_width, canvas.height))
                 pending = [remainder]
                 pending_h = remainder.height
             else:
@@ -375,7 +391,7 @@ class Downloader:
                 pending_h = 0
 
             canvas.close()
-            gc.collect()
+            _trim_memory()
 
         return pending, pending_h, strip_idx, emitted
 
@@ -384,6 +400,7 @@ class Downloader:
         pending: List[Image.Image],
         strip_idx: int,
         out_dir: Path,
+        target_width: int,
         quality: int,
     ) -> Optional[Path]:
         """Flush any remaining panels (< MAX_STRIP_HEIGHT) as the final JPEG strip."""
@@ -391,7 +408,7 @@ class Downloader:
             return None
         canvas = None
         try:
-            canvas = pending[0] if len(pending) == 1 else self._stitch_vertical(pending)
+            canvas = pending[0] if len(pending) == 1 else self._stitch_vertical(pending, target_width)
             return self._save_strip_jpeg(canvas, out_dir, strip_idx, quality)
         finally:
             for p in pending:
@@ -405,7 +422,7 @@ class Downloader:
                     canvas.close()
                 except Exception:
                     pass
-            gc.collect()
+            _trim_memory()
 
     def _assemble_pdf_from_jpegs(self, jpeg_paths: List[Path], pdf_path: Path) -> bool:
         """Stream saved JPEG strips directly into a zero-margin PDF on disk via img2pdf."""
@@ -431,7 +448,92 @@ class Downloader:
             logger.error(f"img2pdf assembly failed: {e}")
             return False
         finally:
-            gc.collect()
+            _trim_memory()
+
+    def _run_pdf_pass_sync(
+        self,
+        final_images: List[Path],
+        out_dir: Path,
+        pdf_path: Path,
+        target_width: int,
+        quality: int,
+        watermark: dict = None,
+    ) -> bool:
+        temp_jpegs: List[Path] = []
+        pending: List[Image.Image] = []
+        try:
+            pending_h = 0
+            strip_idx = 0
+            for img_path in final_images:
+                pending, pending_h, strip_idx, emitted = self._consume_panel_into_strips(
+                    img_path, pending, pending_h, strip_idx, out_dir, target_width, quality, watermark
+                )
+                temp_jpegs.extend(emitted)
+
+            last_jpg = self._flush_pending_strip(pending, strip_idx, out_dir, target_width, quality)
+            pending = []
+            if last_jpg and last_jpg.exists():
+                temp_jpegs.append(last_jpg)
+
+            return self._assemble_pdf_from_jpegs(temp_jpegs, pdf_path)
+        finally:
+            for p in pending:
+                try:
+                    p.close()
+                except Exception:
+                    pass
+            for tj in temp_jpegs:
+                if tj.exists():
+                    try:
+                        tj.unlink()
+                    except Exception:
+                        pass
+            _trim_memory()
+
+    async def _run_pdf_pass_async(
+        self,
+        final_images: List[Path],
+        out_dir: Path,
+        pdf_path: Path,
+        target_width: int,
+        quality: int,
+        watermark: dict = None,
+    ) -> bool:
+        temp_jpegs: List[Path] = []
+        pending: List[Image.Image] = []
+        try:
+            pending_h = 0
+            strip_idx = 0
+            for img_path in final_images:
+                pending, pending_h, strip_idx, emitted = await asyncio.to_thread(
+                    self._consume_panel_into_strips,
+                    img_path, pending, pending_h, strip_idx, out_dir, target_width, quality, watermark
+                )
+                if emitted:
+                    temp_jpegs.extend(emitted)
+                    await asyncio.sleep(YIELD_PAUSE)
+
+            last_jpg = await asyncio.to_thread(
+                self._flush_pending_strip, pending, strip_idx, out_dir, target_width, quality
+            )
+            pending = []
+            if last_jpg and last_jpg.exists():
+                temp_jpegs.append(last_jpg)
+
+            return await asyncio.to_thread(self._assemble_pdf_from_jpegs, temp_jpegs, pdf_path)
+        finally:
+            for p in pending:
+                try:
+                    p.close()
+                except Exception:
+                    pass
+            for tj in temp_jpegs:
+                if tj.exists():
+                    try:
+                        tj.unlink()
+                    except Exception:
+                        pass
+            _trim_memory()
 
     @staticmethod
     def _build_base_pdf_path(chapter_dir: Path, manga_title: str, chapter_num: str, chapter_title: str) -> Path:
@@ -471,7 +573,7 @@ class Downloader:
                             with Image.open(img_path) as img:
                                 rgb = self._to_safe_rgb(img)
                                 img_byte_arr = io.BytesIO()
-                                rgb.save(img_byte_arr, "JPEG", quality=quality, optimize=True)
+                                rgb.save(img_byte_arr, "JPEG", quality=quality, optimize=False)
                                 cbz.writestr(f"{idx:04d}.jpg", img_byte_arr.getvalue())
                                 img_byte_arr.close()
                                 if rgb is not img:
@@ -494,8 +596,6 @@ class Downloader:
         return self.create_pdf_v2(chapter_dir, manga_title, chapter_num, chapter_title, intro, outro, quality, watermark, password=password)
 
     def create_pdf_v2(self, chapter_dir: Path, manga_title: str, chapter_num: str, chapter_title: str, intro: Path = None, outro: Path = None, quality: int = None, watermark: dict = None, password: str = None) -> Optional[Path]:
-        temp_jpegs: List[Path] = []
-        pending: List[Image.Image] = []
         try:
             pdf_path = self._build_base_pdf_path(chapter_dir, manga_title, chapter_num, chapter_title)
             img_files = sorted(chapter_dir.glob("*.jpg"))
@@ -508,43 +608,30 @@ class Downloader:
             if outro and outro.exists(): final_images.append(outro)
 
             q = self._resolve_jpeg_quality(quality)
-            pending_h = 0
-            strip_idx = 0
-
-            for img_path in final_images:
-                pending, pending_h, strip_idx, emitted = self._consume_panel_into_strips(
-                    img_path, pending, pending_h, strip_idx, chapter_dir.parent, q, watermark
-                )
-                temp_jpegs.extend(emitted)
-
-            last_jpg = self._flush_pending_strip(pending, strip_idx, chapter_dir.parent, q)
-            pending = []
-            if last_jpg and last_jpg.exists():
-                temp_jpegs.append(last_jpg)
-
-            if not self._assemble_pdf_from_jpegs(temp_jpegs, pdf_path):
+            ok = self._run_pdf_pass_sync(final_images, chapter_dir.parent, pdf_path, TARGET_WIDTH, q, watermark)
+            if not ok:
                 return None
+
+            if pdf_path.exists() and pdf_path.stat().st_size > PDF_SIZE_CAP_BYTES:
+                logger.info(
+                    f"PDF {pdf_path.stat().st_size / (1024*1024):.2f}MB > 7.5MB cap; "
+                    f"rebuilding at {FALLBACK_WIDTH}px Q{FALLBACK_JPEG_QUALITY}"
+                )
+                pdf_path.unlink(missing_ok=True)
+                ok = self._run_pdf_pass_sync(
+                    final_images, chapter_dir.parent, pdf_path, FALLBACK_WIDTH, FALLBACK_JPEG_QUALITY, watermark
+                )
+                if not ok:
+                    return None
 
             if password:
                 self.apply_password(pdf_path, password)
 
+            _trim_memory()
             return pdf_path
         except Exception as e:
             logger.error(f"PDF Streaming Engine failed: {e}")
             return None
-        finally:
-            for p in pending:
-                try:
-                    p.close()
-                except Exception:
-                    pass
-            for tj in temp_jpegs:
-                if tj.exists():
-                    try:
-                        tj.unlink()
-                    except Exception:
-                        pass
-            gc.collect()
 
     # ==========================================
     # ◈ CHUNKED, YIELDING CREATORS (Render-Free friendly)
@@ -562,9 +649,7 @@ class Downloader:
         watermark: dict = None,
         password: str = None,
     ) -> Optional[Path]:
-        """Disk-streamed seamless PDF builder with smart blank-row splitting + img2pdf."""
-        temp_jpegs: List[Path] = []
-        pending: List[Image.Image] = []
+        """Disk-streamed seamless PDF builder with 7.5 MB 2-pass cap + smart blank-row splitting."""
         try:
             pdf_path = self._build_base_pdf_path(chapter_dir, manga_title, chapter_num, chapter_title)
             img_files = sorted(chapter_dir.glob("*.jpg"))
@@ -577,49 +662,30 @@ class Downloader:
             if outro and outro.exists(): final_images.append(outro)
 
             q = self._resolve_jpeg_quality(quality)
-            pending_h = 0
-            strip_idx = 0
-
-            for img_path in final_images:
-                pending, pending_h, strip_idx, emitted = await asyncio.to_thread(
-                    self._consume_panel_into_strips,
-                    img_path, pending, pending_h, strip_idx, chapter_dir.parent, q, watermark
-                )
-                if emitted:
-                    temp_jpegs.extend(emitted)
-                    await asyncio.sleep(YIELD_PAUSE)
-
-            last_jpg = await asyncio.to_thread(
-                self._flush_pending_strip, pending, strip_idx, chapter_dir.parent, q
-            )
-            pending = []
-            if last_jpg and last_jpg.exists():
-                temp_jpegs.append(last_jpg)
-
-            assembled = await asyncio.to_thread(self._assemble_pdf_from_jpegs, temp_jpegs, pdf_path)
-            if not assembled:
+            ok = await self._run_pdf_pass_async(final_images, chapter_dir.parent, pdf_path, TARGET_WIDTH, q, watermark)
+            if not ok:
                 return None
+
+            if pdf_path.exists() and pdf_path.stat().st_size > PDF_SIZE_CAP_BYTES:
+                logger.info(
+                    f"PDF {pdf_path.stat().st_size / (1024*1024):.2f}MB > 7.5MB cap; "
+                    f"rebuilding at {FALLBACK_WIDTH}px Q{FALLBACK_JPEG_QUALITY}"
+                )
+                pdf_path.unlink(missing_ok=True)
+                ok = await self._run_pdf_pass_async(
+                    final_images, chapter_dir.parent, pdf_path, FALLBACK_WIDTH, FALLBACK_JPEG_QUALITY, watermark
+                )
+                if not ok:
+                    return None
 
             if password:
                 await asyncio.to_thread(self.apply_password, pdf_path, password)
 
+            _trim_memory()
             return pdf_path
         except Exception as e:
             logger.error(f"Chunked PDF Engine failed: {e}")
             return None
-        finally:
-            for p in pending:
-                try:
-                    p.close()
-                except Exception:
-                    pass
-            for tj in temp_jpegs:
-                if tj.exists():
-                    try:
-                        tj.unlink()
-                    except Exception:
-                        pass
-            gc.collect()
 
     def _write_cbz_batch(self, cbz: zipfile.ZipFile, image_batch: list, start_idx: int, quality: int):
         for offset, img_path in enumerate(image_batch):
@@ -629,7 +695,7 @@ class Downloader:
                     with Image.open(img_path) as img:
                         rgb = self._to_safe_rgb(img)
                         buf = io.BytesIO()
-                        rgb.save(buf, "JPEG", quality=quality, optimize=True)
+                        rgb.save(buf, "JPEG", quality=quality, optimize=False)
                         cbz.writestr(f"{idx:04d}.jpg", buf.getvalue())
                         buf.close()
                         if rgb is not img:
@@ -639,7 +705,7 @@ class Downloader:
                     cbz.write(img_path, arcname=f"{idx:04d}.jpg")
             else:
                 cbz.write(img_path, arcname=f"{idx:04d}.jpg")
-        gc.collect()
+        _trim_memory()
 
     async def create_cbz_chunked(
         self,
