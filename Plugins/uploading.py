@@ -69,6 +69,10 @@ class PyrogramHandler:
         return result is not None
 
     async def upload_chapter(self, file_path: Path, caption: str, thumbnail_path: Optional[Path] = None, progress_callback=None):
+        if not self.app:
+            logger.error("Pyrogram client not initialized")
+            return None
+
         if not file_path.exists():
             logger.error(f"File not found: {file_path}")
             return None
@@ -78,6 +82,7 @@ class PyrogramHandler:
             logger.error(f"File too large: {file_size / (1024*1024):.1f}MB")
             return None
 
+        # Passes None when thumbnail_path is None (clean default document icon)
         thumb = str(thumbnail_path) if thumbnail_path and thumbnail_path.exists() else None
         logger.info(f"Uploading to {self.channel_id} -> {file_path.name} ({file_size/(1024*1024):.1f}MB)")
 
@@ -96,6 +101,8 @@ class PyrogramHandler:
                 )
                 if msg is not None:
                     break
+                if attempt < MAX_UPLOAD_RETRIES:
+                    await asyncio.sleep(2 * attempt)
             except FloodWait as e:
                 wait_sec = int(getattr(e, "value", 5)) + 1
                 logger.warning(f"FloodWait on upload (attempt {attempt}/{MAX_UPLOAD_RETRIES}): sleeping {wait_sec}s")
@@ -119,6 +126,9 @@ class PyrogramHandler:
         }
 
     async def send_post(self, chat_id: int, caption: str, photo_path: Optional[str] = None, button_url: str = None, channel_link: str = None) -> bool:
+        if not self.app:
+            return False
+
         buttons = []
         if button_url:
             buttons.append(InlineKeyboardButton("📥 read manga", url=button_url))
@@ -126,29 +136,47 @@ class PyrogramHandler:
             buttons.append(InlineKeyboardButton("📢 join channel", url=channel_link))
 
         markup = InlineKeyboardMarkup([buttons]) if buttons else None
+        has_photo = bool(photo_path and os.path.exists(photo_path))
 
-        if photo_path and os.path.exists(photo_path):
-            result = await self.flood_guard.run(
-                self.app.send_photo,
-                chat_id=chat_id,
-                photo=photo_path,
-                caption=caption,
-                reply_markup=markup,
-                parse_mode=enums.ParseMode.HTML,
-            )
-        else:
-            result = await self.flood_guard.run(
-                self.app.send_message,
-                chat_id=chat_id,
-                text=caption,
-                reply_markup=markup,
-                parse_mode=enums.ParseMode.HTML,
-                disable_web_page_preview=True,
-            )
+        for attempt in range(1, MAX_UPLOAD_RETRIES + 1):
+            try:
+                if has_photo:
+                    result = await self.flood_guard.run(
+                        self.app.send_photo,
+                        chat_id=chat_id,
+                        photo=photo_path,
+                        caption=caption,
+                        reply_markup=markup,
+                        parse_mode=enums.ParseMode.HTML,
+                    )
+                else:
+                    result = await self.flood_guard.run(
+                        self.app.send_message,
+                        chat_id=chat_id,
+                        text=caption,
+                        reply_markup=markup,
+                        parse_mode=enums.ParseMode.HTML,
+                        disable_web_page_preview=True,
+                    )
 
-        return result is not None
+                if result is not None:
+                    return True
+                if attempt < MAX_UPLOAD_RETRIES:
+                    await asyncio.sleep(2 * attempt)
+            except FloodWait as e:
+                wait_sec = int(getattr(e, "value", 5)) + 1
+                logger.warning(f"FloodWait on send_post (attempt {attempt}/{MAX_UPLOAD_RETRIES}): sleeping {wait_sec}s")
+                await asyncio.sleep(wait_sec)
+            except Exception as e:
+                logger.error(f"send_post attempt {attempt}/{MAX_UPLOAD_RETRIES} failed: {e}")
+                if attempt < MAX_UPLOAD_RETRIES:
+                    await asyncio.sleep(2 * attempt)
+
+        return False
 
     async def send_sticker(self, chat_id: int, sticker_id: str) -> bool:
+        if not self.app:
+            return False
         result = await self.flood_guard.run(
             self.app.send_sticker,
             chat_id=chat_id,
