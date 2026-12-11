@@ -17,10 +17,14 @@ logger = logging.getLogger(__name__)
 
 IMPERSONATE = "chrome124"
 
-# ◈ RENDER 512 MB RAM & LOW-SIZE PDF TUNING ◈
-TARGET_WIDTH = 720          # Crisp mobile width with low RAM & ~2-4 MB PDFs
-MAX_STRIP_HEIGHT = 12000    # Tall 0px-gap strips (~25 MB peak RGB RAM per strip)
-DEFAULT_JPEG_QUALITY = 75   # Balanced visual clarity & compact file size
+# ◈ RENDER 512 MB RAM & MOBILE-GRADE PDF TUNING ◈
+TARGET_WIDTH = 800          # Crisp mobile webtoon width (px)
+MIN_SPLIT_HEIGHT = 10000    # Start scanning for a blank row here
+MAX_STRIP_HEIGHT = 12000    # Hard ceiling if a scene has no blank gap
+BLANK_ROW_TOLERANCE = 12    # Max grayscale variance for a uniform blank row
+MIN_JPEG_QUALITY = 75
+MAX_JPEG_QUALITY = 80
+DEFAULT_JPEG_QUALITY = 80
 CBZ_BATCH_SIZE = 15
 YIELD_PAUSE = 0.25          # Event-loop yield between strips/batches
 
@@ -52,7 +56,7 @@ class Downloader:
             await asyncio.sleep(0.25)
 
     # ==========================================
-    # ◈ DOWNLOADING (unchanged async logic)
+    # ◈ DOWNLOADING
     # ==========================================
 
     async def download_image(self, url: str, output_path: Path, max_retries: int = 3, headers: dict = None) -> bool:
@@ -124,7 +128,7 @@ class Downloader:
         return success_rate >= 0.8
 
     # ==========================================
-    # ◈ FONT CACHE & WATERMARK
+    # ◈ FONT CACHE, WATERMARK & PASSWORD
     # ==========================================
 
     def _get_font(self, size: int) -> ImageFont.FreeTypeFont:
@@ -204,12 +208,22 @@ class Downloader:
             return False
 
     # ==========================================
-    # ◈ DISK-STREAMED 0px-GAP JPEG + IMG2PDF ENGINE
+    # ◈ SMART BLANK-ROW 0px-GAP STRIP + IMG2PDF ENGINE
     # ==========================================
 
     @staticmethod
+    def _resolve_jpeg_quality(quality: Optional[int]) -> int:
+        """Clamp JPEG quality to [75, 80] so DB overrides cannot bloat PDFs."""
+        if quality is None:
+            return DEFAULT_JPEG_QUALITY
+        try:
+            return max(MIN_JPEG_QUALITY, min(MAX_JPEG_QUALITY, int(quality)))
+        except (TypeError, ValueError):
+            return DEFAULT_JPEG_QUALITY
+
+    @staticmethod
     def _to_safe_rgb(raw: Image.Image) -> Image.Image:
-        """Convert any PIL image safely to RGB while its file handle is open."""
+        """Convert any PIL image safely to RGB on a white background."""
         if raw.mode == "RGB":
             raw.load()
             return raw
@@ -224,127 +238,168 @@ class Downloader:
         return raw.convert("RGB")
 
     @staticmethod
-    def _plan_stitched_strips(image_paths: List[Path]) -> List[Tuple[int, List[Tuple[Path, int, int, int]]]]:
+    def _find_smart_split_y(canvas: Image.Image) -> int:
         """
-        Header-only layout pass (zero pixel RAM).
-        Groups consecutive panels with 0px gap into strips <= MAX_STRIP_HEIGHT.
+        Scan [MIN_SPLIT_HEIGHT, min(canvas.height, MAX_STRIP_HEIGHT)] bottom-up
+        for a uniform horizontal blank row (solid white/black/flat gap).
+        Falls back to MAX_STRIP_HEIGHT only if no blank row exists.
         """
-        Image.MAX_IMAGE_PIXELS = None
-        strips: List[Tuple[int, List[Tuple[Path, int, int, int]]]] = []
-        current_items: List[Tuple[Path, int, int, int]] = []
-        current_h = 0
+        scan_start = MIN_SPLIT_HEIGHT
+        scan_end = min(canvas.height, MAX_STRIP_HEIGHT)
+        if scan_end <= scan_start:
+            return scan_end
 
-        for path in image_paths:
-            try:
-                with Image.open(path) as im:
-                    w, h = im.size
-                if w <= 0 or h <= 0:
-                    continue
-                scaled_h = max(1, int(round(h * (TARGET_WIDTH / w))))
-            except Exception as e:
-                logger.error(f"Skipping unreadable image {path.name}: {e}")
-                continue
+        sample_w = 100
+        band = None
+        band_small = None
+        try:
+            band = canvas.crop((0, scan_start, canvas.width, scan_end)).convert("L")
+            band_small = band.resize((sample_w, band.height), Image.Resampling.BILINEAR)
+            raw_bytes = band_small.tobytes()
 
-            if scaled_h <= MAX_STRIP_HEIGHT:
-                if current_h > 0 and (current_h + scaled_h) > MAX_STRIP_HEIGHT:
-                    strips.append((current_h, current_items))
-                    current_items = []
-                    current_h = 0
+            for row_idx in range(band.height - 1, -1, -1):
+                offset = row_idx * sample_w
+                row = raw_bytes[offset:offset + sample_w]
+                if (max(row) - min(row)) <= BLANK_ROW_TOLERANCE:
+                    return scan_start + row_idx
+        except Exception as e:
+            logger.warning(f"Blank-row scan fallback to hard split: {e}")
+        finally:
+            if band_small is not None:
+                try:
+                    band_small.close()
+                except Exception:
+                    pass
+            if band is not None:
+                try:
+                    band.close()
+                except Exception:
+                    pass
 
-                current_items.append((path, scaled_h, 0, scaled_h))
-                current_h += scaled_h
-                continue
+        return scan_end
 
-            if current_items and current_h > 0:
-                strips.append((current_h, current_items))
-                current_items = []
-                current_h = 0
+    def _load_normalized_panel(self, img_path: Path, watermark: dict = None) -> Optional[Image.Image]:
+        """Load one panel, convert safely to RGB, resize to 800px width, and close source."""
+        rgb_img = None
+        resized = None
+        try:
+            Image.MAX_IMAGE_PIXELS = None
+            with Image.open(img_path) as raw:
+                rgb_img = self._to_safe_rgb(raw)
+                if rgb_img.width <= 0 or rgb_img.height <= 0:
+                    return None
 
-            for top in range(0, scaled_h, MAX_STRIP_HEIGHT):
-                bottom = min(top + MAX_STRIP_HEIGHT, scaled_h)
-                slice_h = bottom - top
-                strips.append((slice_h, [(path, scaled_h, top, bottom)]))
+                if rgb_img.width != TARGET_WIDTH:
+                    scaled_h = max(1, int(round(rgb_img.height * (TARGET_WIDTH / rgb_img.width))))
+                    resized = rgb_img.resize((TARGET_WIDTH, scaled_h), Image.Resampling.LANCZOS)
+                    rgb_img.close()
+                    rgb_img = None
+                    panel = resized
+                else:
+                    panel = rgb_img
+                    rgb_img = None
 
-        if current_items and current_h > 0:
-            strips.append((current_h, current_items))
+                if watermark:
+                    panel = self.apply_watermark(panel, watermark)
+                return panel
+        except Exception as e:
+            logger.error(f"Skipping unreadable image {img_path.name}: {e}")
+            for obj in (resized, rgb_img):
+                if obj is not None:
+                    try:
+                        obj.close()
+                    except Exception:
+                        pass
+            return None
 
-        return strips
+    @staticmethod
+    def _stitch_vertical(parts: List[Image.Image]) -> Image.Image:
+        """Stitch a list of 800px-wide images vertically with 0px gap."""
+        total_h = sum(p.height for p in parts)
+        canvas = Image.new("RGB", (TARGET_WIDTH, total_h), (255, 255, 255))
+        y = 0
+        for p in parts:
+            canvas.paste(p, (0, y))
+            y += p.height
+        return canvas
 
-    def _render_strip_to_jpeg(
+    @staticmethod
+    def _save_strip_jpeg(img: Image.Image, out_dir: Path, strip_idx: int, quality: int) -> Path:
+        t_jpg = out_dir / f"strip_{strip_idx:03d}.jpg"
+        img.save(t_jpg, format="JPEG", quality=quality, optimize=True)
+        return t_jpg
+
+    def _consume_panel_into_strips(
         self,
+        img_path: Path,
+        pending: List[Image.Image],
+        pending_h: int,
         strip_idx: int,
-        strip_h: int,
-        items: List[Tuple[Path, int, int, int]],
         out_dir: Path,
         quality: int,
         watermark: dict = None,
-    ) -> Optional[Path]:
+    ) -> Tuple[List[Image.Image], int, int, List[Path]]:
         """
-        Stitch one 720px-wide seamless strip (0px gap) and save directly to disk
-        as a compressed JPEG. Frees all PIL memory immediately.
+        Append one normalized panel to the rolling strip buffer and emit
+        completed smart-split JPEG strips to disk immediately.
         """
-        canvas = None
-        pasted_count = 0
-        try:
-            Image.MAX_IMAGE_PIXELS = None
-            canvas = Image.new("RGB", (TARGET_WIDTH, strip_h), (255, 255, 255))
-            y_cursor = 0
+        emitted: List[Path] = []
+        panel = self._load_normalized_panel(img_path, watermark=watermark)
+        if panel is None:
+            return pending, pending_h, strip_idx, emitted
 
-            for img_path, scaled_h, crop_top, crop_bottom in items:
-                rgb_img = None
-                resized = None
-                piece = None
+        pending.append(panel)
+        pending_h += panel.height
+
+        while pending_h >= MAX_STRIP_HEIGHT:
+            canvas = self._stitch_vertical(pending)
+            for p in pending:
                 try:
-                    with Image.open(img_path) as raw:
-                        rgb_img = self._to_safe_rgb(raw)
+                    p.close()
+                except Exception:
+                    pass
+            pending = []
 
-                        if rgb_img.width != TARGET_WIDTH or rgb_img.height != scaled_h:
-                            resized = rgb_img.resize((TARGET_WIDTH, scaled_h), Image.Resampling.LANCZOS)
-                            work_img = resized
-                        else:
-                            work_img = rgb_img
+            split_y = self._find_smart_split_y(canvas)
+            top_strip = canvas.crop((0, 0, TARGET_WIDTH, split_y))
+            emitted.append(self._save_strip_jpeg(top_strip, out_dir, strip_idx, quality))
+            strip_idx += 1
+            top_strip.close()
 
-                        if watermark:
-                            work_img = self.apply_watermark(work_img, watermark)
+            if split_y < canvas.height:
+                remainder = canvas.crop((0, split_y, TARGET_WIDTH, canvas.height))
+                pending = [remainder]
+                pending_h = remainder.height
+            else:
+                pending = []
+                pending_h = 0
 
-                        if crop_top > 0 or crop_bottom < scaled_h:
-                            piece = work_img.crop((0, crop_top, TARGET_WIDTH, crop_bottom))
-                            canvas.paste(piece, (0, y_cursor))
-                            y_cursor += piece.height
-                        else:
-                            canvas.paste(work_img, (0, y_cursor))
-                            y_cursor += work_img.height
+            canvas.close()
+            gc.collect()
 
-                        pasted_count += 1
-                except Exception as e:
-                    logger.error(f"Strip {strip_idx} paste failed for {img_path.name}: {e}")
-                finally:
-                    for obj in (piece, resized):
-                        if obj is not None:
-                            try:
-                                obj.close()
-                            except Exception:
-                                pass
-                    if rgb_img is not None:
-                        try:
-                            rgb_img.close()
-                        except Exception:
-                            pass
+        return pending, pending_h, strip_idx, emitted
 
-            if pasted_count == 0 or y_cursor == 0:
-                logger.error(f"Strip {strip_idx} had 0 valid panels; skipping blank strip.")
-                return None
-
-            final_canvas = canvas.crop((0, 0, TARGET_WIDTH, y_cursor)) if y_cursor < strip_h else canvas
-            t_jpg = out_dir / f"strip_{strip_idx:03d}.jpg"
-            final_canvas.save(t_jpg, format="JPEG", quality=quality, optimize=True)
-            if final_canvas is not canvas:
-                final_canvas.close()
-            return t_jpg
-        except Exception as e:
-            logger.error(f"Strip {strip_idx} render failed: {e}")
+    def _flush_pending_strip(
+        self,
+        pending: List[Image.Image],
+        strip_idx: int,
+        out_dir: Path,
+        quality: int,
+    ) -> Optional[Path]:
+        """Flush any remaining panels (< MAX_STRIP_HEIGHT) as the final JPEG strip."""
+        if not pending:
             return None
+        canvas = None
+        try:
+            canvas = pending[0] if len(pending) == 1 else self._stitch_vertical(pending)
+            return self._save_strip_jpeg(canvas, out_dir, strip_idx, quality)
         finally:
+            for p in pending:
+                if p is not canvas:
+                    try:
+                        p.close()
+                    except Exception:
+                        pass
             if canvas is not None:
                 try:
                     canvas.close()
@@ -352,16 +407,26 @@ class Downloader:
                     pass
             gc.collect()
 
-    @staticmethod
-    def _assemble_pdf_from_jpegs(jpeg_paths: List[Path], pdf_path: Path) -> bool:
-        """Losslessly wrap saved JPEG strips into a zero-margin PDF via img2pdf."""
+    def _assemble_pdf_from_jpegs(self, jpeg_paths: List[Path], pdf_path: Path) -> bool:
+        """Stream saved JPEG strips directly into a zero-margin PDF on disk via img2pdf."""
         try:
             str_paths = [str(p) for p in jpeg_paths if p.exists()]
             if not str_paths:
                 return False
+
             with open(pdf_path, "wb") as f:
-                f.write(img2pdf.convert(str_paths))
-            return pdf_path.exists()
+                img2pdf.convert(str_paths, outputstream=f)
+
+            if not pdf_path.exists():
+                return False
+
+            max_pdf_size = getattr(self.Config, "MAX_PDF_SIZE", None)
+            if max_pdf_size and pdf_path.stat().st_size > max_pdf_size:
+                logger.error(f"PDF too large: {pdf_path.stat().st_size} bytes (limit {max_pdf_size})")
+                pdf_path.unlink(missing_ok=True)
+                return False
+
+            return True
         except Exception as e:
             logger.error(f"img2pdf assembly failed: {e}")
             return False
@@ -379,7 +444,7 @@ class Downloader:
         return chapter_dir.parent / f"{safe_name}.pdf"
 
     # ==========================================
-    # ◈ LEGACY (SYNC) CREATORS
+    # ◈ SYNC CREATORS
     # ==========================================
 
     def create_cbz(self, chapter_dir: Path, manga_title: str, chapter_num: str, chapter_title: str, intro: Path = None, outro: Path = None, quality: int = None) -> Optional[Path]:
@@ -430,6 +495,7 @@ class Downloader:
 
     def create_pdf_v2(self, chapter_dir: Path, manga_title: str, chapter_num: str, chapter_title: str, intro: Path = None, outro: Path = None, quality: int = None, watermark: dict = None, password: str = None) -> Optional[Path]:
         temp_jpegs: List[Path] = []
+        pending: List[Image.Image] = []
         try:
             pdf_path = self._build_base_pdf_path(chapter_dir, manga_title, chapter_num, chapter_title)
             img_files = sorted(chapter_dir.glob("*.jpg"))
@@ -441,15 +507,20 @@ class Downloader:
             final_images.extend(img_files)
             if outro and outro.exists(): final_images.append(outro)
 
-            strips = self._plan_stitched_strips(final_images)
-            if not strips:
-                return None
+            q = self._resolve_jpeg_quality(quality)
+            pending_h = 0
+            strip_idx = 0
 
-            q = quality if quality is not None else DEFAULT_JPEG_QUALITY
-            for idx, (strip_h, items) in enumerate(strips):
-                t_jpg = self._render_strip_to_jpeg(idx, strip_h, items, chapter_dir.parent, q, watermark)
-                if t_jpg and t_jpg.exists():
-                    temp_jpegs.append(t_jpg)
+            for img_path in final_images:
+                pending, pending_h, strip_idx, emitted = self._consume_panel_into_strips(
+                    img_path, pending, pending_h, strip_idx, chapter_dir.parent, q, watermark
+                )
+                temp_jpegs.extend(emitted)
+
+            last_jpg = self._flush_pending_strip(pending, strip_idx, chapter_dir.parent, q)
+            pending = []
+            if last_jpg and last_jpg.exists():
+                temp_jpegs.append(last_jpg)
 
             if not self._assemble_pdf_from_jpegs(temp_jpegs, pdf_path):
                 return None
@@ -462,6 +533,11 @@ class Downloader:
             logger.error(f"PDF Streaming Engine failed: {e}")
             return None
         finally:
+            for p in pending:
+                try:
+                    p.close()
+                except Exception:
+                    pass
             for tj in temp_jpegs:
                 if tj.exists():
                     try:
@@ -486,8 +562,9 @@ class Downloader:
         watermark: dict = None,
         password: str = None,
     ) -> Optional[Path]:
-        """Disk-streamed seamless PDF builder using 720px JPEG strips + img2pdf."""
+        """Disk-streamed seamless PDF builder with smart blank-row splitting + img2pdf."""
         temp_jpegs: List[Path] = []
+        pending: List[Image.Image] = []
         try:
             pdf_path = self._build_base_pdf_path(chapter_dir, manga_title, chapter_num, chapter_title)
             img_files = sorted(chapter_dir.glob("*.jpg"))
@@ -499,18 +576,25 @@ class Downloader:
             final_images.extend(img_files)
             if outro and outro.exists(): final_images.append(outro)
 
-            strips = await asyncio.to_thread(self._plan_stitched_strips, final_images)
-            if not strips:
-                return None
+            q = self._resolve_jpeg_quality(quality)
+            pending_h = 0
+            strip_idx = 0
 
-            q = quality if quality is not None else DEFAULT_JPEG_QUALITY
-            for idx, (strip_h, items) in enumerate(strips):
-                t_jpg = await asyncio.to_thread(
-                    self._render_strip_to_jpeg, idx, strip_h, items, chapter_dir.parent, q, watermark
+            for img_path in final_images:
+                pending, pending_h, strip_idx, emitted = await asyncio.to_thread(
+                    self._consume_panel_into_strips,
+                    img_path, pending, pending_h, strip_idx, chapter_dir.parent, q, watermark
                 )
-                if t_jpg and t_jpg.exists():
-                    temp_jpegs.append(t_jpg)
-                await asyncio.sleep(YIELD_PAUSE)
+                if emitted:
+                    temp_jpegs.extend(emitted)
+                    await asyncio.sleep(YIELD_PAUSE)
+
+            last_jpg = await asyncio.to_thread(
+                self._flush_pending_strip, pending, strip_idx, chapter_dir.parent, q
+            )
+            pending = []
+            if last_jpg and last_jpg.exists():
+                temp_jpegs.append(last_jpg)
 
             assembled = await asyncio.to_thread(self._assemble_pdf_from_jpegs, temp_jpegs, pdf_path)
             if not assembled:
@@ -524,6 +608,11 @@ class Downloader:
             logger.error(f"Chunked PDF Engine failed: {e}")
             return None
         finally:
+            for p in pending:
+                try:
+                    p.close()
+                except Exception:
+                    pass
             for tj in temp_jpegs:
                 if tj.exists():
                     try:

@@ -1,15 +1,20 @@
+import asyncio
 import logging
 import os
 from pathlib import Path
 from typing import Optional
 
 from pyrogram import Client, enums
+from pyrogram.errors import FloodWait
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from Plugins.flood_guard import FloodGuard
 from database.database import Seishiro
 
 logger = logging.getLogger(__name__)
+
+MAX_UPLOAD_RETRIES = 3
+POST_UPLOAD_PACE_SEC = 1.0
 
 
 class PyrogramHandler:
@@ -23,9 +28,8 @@ class PyrogramHandler:
         self.bot_instance = bot_instance
         self.app = None
         # Persistent, serialized flood-wait protection for ALL sends.
-        # Cooldown state lives in MongoDB (Seishiro), so it survives
-        # HF Space restarts even on the free tier (ephemeral filesystem).
-        self.flood_guard = FloodGuard(db_master=Seishiro, min_gap=1.5)
+        # Cooldown state lives in MongoDB (Seishiro), so it survives restarts.
+        self.flood_guard = FloodGuard(db_master=Seishiro, min_gap=2.0)
 
     async def initialize(self):
         try:
@@ -75,27 +79,39 @@ class PyrogramHandler:
             return None
 
         thumb = str(thumbnail_path) if thumbnail_path and thumbnail_path.exists() else None
-
         logger.info(f"Uploading to {self.channel_id} -> {file_path.name} ({file_size/(1024*1024):.1f}MB)")
 
-        msg = await self.flood_guard.run(
-            self.app.send_document,
-            chat_id=self.channel_id,
-            document=str(file_path),
-            caption=caption,
-            thumb=thumb,
-            file_name=file_path.name,
-            parse_mode=enums.ParseMode.HTML,
-            progress=progress_callback,
-        )
+        msg = None
+        for attempt in range(1, MAX_UPLOAD_RETRIES + 1):
+            try:
+                msg = await self.flood_guard.run(
+                    self.app.send_document,
+                    chat_id=self.channel_id,
+                    document=str(file_path),
+                    caption=caption,
+                    thumb=thumb,
+                    file_name=file_path.name,
+                    parse_mode=enums.ParseMode.HTML,
+                    progress=progress_callback,
+                )
+                if msg is not None:
+                    break
+            except FloodWait as e:
+                wait_sec = int(getattr(e, "value", 5)) + 1
+                logger.warning(f"FloodWait on upload (attempt {attempt}/{MAX_UPLOAD_RETRIES}): sleeping {wait_sec}s")
+                await asyncio.sleep(wait_sec)
+            except Exception as e:
+                logger.error(f"Upload attempt {attempt}/{MAX_UPLOAD_RETRIES} failed: {e}")
+                if attempt < MAX_UPLOAD_RETRIES:
+                    await asyncio.sleep(2 * attempt)
 
-        if msg is None:
+        if msg is None or not getattr(msg, "document", None):
             logger.error("Upload failed after retries")
             return None
 
         logger.info("Upload successful")
-        
-        # PREMIUM FIX: Dictionary return kar rahe hain jisme File Store ka link banane ke liye 'message_id' hai
+        await asyncio.sleep(POST_UPLOAD_PACE_SEC)
+
         return {
             "file_id": msg.document.file_id,
             "message_id": msg.id,
