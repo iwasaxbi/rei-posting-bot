@@ -10,11 +10,23 @@ PUBLIC_COMMANDS = [
     BotCommand("help", "❔ commands & usage guide"),
 ]
 
-# Shown ONLY to the owner + admins (core operational controls)
+# Shown ONLY to the owner + admins (all verified working commands)
 ADMIN_COMMANDS = PUBLIC_COMMANDS + [
     BotCommand("rescrape", "🔄 re-scrape from ch 1 (or range)"),
     BotCommand("stop", "🛑 stop active scrape & flush queue"),
     BotCommand("status", "📊 live worker & queue status"),
+    BotCommand("users", "👥 live user breakdown & stats"),
+    BotCommand("broadcast", "📢 broadcast message to all users"),
+    BotCommand("add_admin", "➕ add a new bot admin"),
+    BotCommand("deladmin", "➖ remove a bot admin"),
+    BotCommand("admins", "👮 list current admins"),
+    BotCommand("set_watermark", "💧 set pdf watermark"),
+    BotCommand("view_watermark", "👁 view current watermark"),
+    BotCommand("rem_watermark", "🗑 remove pdf watermark"),
+    BotCommand("fsub_mode", "🔐 toggle force-sub mode"),
+    BotCommand("add_fsub_chnl", "➕ add force-sub channel"),
+    BotCommand("rem_fsub_chnl", "➖ remove force-sub channel"),
+    BotCommand("fsub_chnls", "📋 list force-sub channels"),
 ]
 
 
