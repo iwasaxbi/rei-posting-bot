@@ -15,22 +15,23 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps, ImageStat
 from config import Config
 from Plugins.censor import censor_text
 
-# 2000x1000 HD Split-Screen Dimensions
+# 2000x1000 HD Split-Screen Dimensions (Exact Reference Proportions)
 CANVAS_W = 2000
 CANVAS_H = 1000
-LEFT_W = 720
+LEFT_W = 820
 RIGHT_X = LEFT_W
-RIGHT_W = CANVAS_W - RIGHT_X  # 1280px
+RIGHT_W = CANVAS_W - RIGHT_X  # 1180px
 
-# Color Palette (Monochrome Dark + Accent Blue)
-COLOR_BG_DARK = (11, 13, 20, 255)        # #0B0D14 Deep Dark Base
-COLOR_WATERMARK_MASK = (11, 13, 20, 224) # Lets subtle cover watermark show through
+# Color Palette (Exact Light Editorial + Black Pill + Royal Blue Accent)
+COLOR_BG_LIGHT = (242, 244, 248, 255)
+COLOR_FROST_MASK = (244, 245, 248, 224)  # Soft white veil over subtle cover watermark
+COLOR_BLACK = (18, 20, 24, 255)
+COLOR_PILL = (14, 16, 20, 255)
 COLOR_WHITE = (255, 255, 255, 255)
-COLOR_META = (200, 208, 220, 255)
-COLOR_SYNOPSIS = (213, 220, 230, 255)
-COLOR_ACCENT = (91, 164, 207, 255)       # #5BA4CF Accent Blue
-COLOR_DIVIDER = (255, 255, 255, 36)
-COLOR_BADGE_BORDER = (255, 255, 255, 90)
+COLOR_TAGLINE = (110, 116, 128, 255)
+COLOR_SYNOPSIS = (68, 74, 86, 255)
+COLOR_BLUE = (47, 128, 237, 255)         # #2F80ED Royal Blue Accent
+COLOR_BORDER_LIGHT = (218, 222, 230, 255)
 
 FONT_BOLD_PATHS = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
@@ -44,7 +45,6 @@ FONT_REG_PATHS = (
     "C:/Windows/Fonts/arial.ttf",
 )
 
-# Strips WordPress / Madara thumbnail size suffixes like -193x278.jpg or -300x420.webp
 _WP_THUMB_RE = re.compile(r"-\d{2,4}x\d{2,4}(?=\.(?:jpe?g|png|webp)(?:\?.*)?$)", re.IGNORECASE)
 
 
@@ -121,21 +121,83 @@ def _fit_title(
     max_width: int,
 ) -> Tuple[ImageFont.FreeTypeFont, List[str], int]:
     clean = _sanitize_text(censor_text(title)) or "Unknown Title"
-    for size, line_h in ((66, 78), (54, 66), (44, 54)):
+    for size, line_h in ((78, 92), (66, 78), (54, 66)):
         font = _load_font(bold=True, size=size)
         lines = _wrap_by_width(draw, clean, font, max_width, max_lines=2)
-        if not lines[-1].endswith("...") or size == 44:
+        if not lines[-1].endswith("...") or size == 54:
             return font, lines, line_h
-    font = _load_font(bold=True, size=44)
-    return font, _wrap_by_width(draw, clean, font, max_width, max_lines=2), 54
+    font = _load_font(bold=True, size=54)
+    return font, _wrap_by_width(draw, clean, font, max_width, max_lines=2), 66
 
 
-def _first_genre(genres: str) -> str:
-    clean = _sanitize_text(censor_text(genres))
-    if not clean or clean.upper() == "UNCATEGORIZED":
-        return ""
-    parts = [p.strip().title() for p in re.split(r"[,|/•]+", clean) if p.strip()]
-    return parts[0] if parts else ""
+# ==========================================
+# ◈ VECTOR UI ICONS (NO MISSING EMOJI FONTS)
+# ==========================================
+def _draw_hamburger(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
+    for i in range(3):
+        yy = y + i * 11
+        draw.rounded_rectangle([(x, yy), (x + 36, yy + 4)], radius=2, fill=COLOR_BLACK)
+
+
+def _draw_bookmark_circle(draw: ImageDraw.ImageDraw, cx: int, cy: int, r: int = 34) -> None:
+    draw.ellipse(
+        [(cx - r, cy - r), (cx + r, cy + r)],
+        fill=COLOR_WHITE,
+        outline=COLOR_BORDER_LIGHT,
+        width=2,
+    )
+    # Bookmark ribbon polygon
+    bw, bh = 18, 26
+    x0, y0 = cx - bw // 2, cy - bh // 2
+    pts = [
+        (x0, y0),
+        (x0 + bw, y0),
+        (x0 + bw, y0 + bh),
+        (cx, y0 + bh - 8),
+        (x0, y0 + bh),
+    ]
+    draw.polygon(pts, fill=COLOR_BLACK)
+
+
+def _draw_bottom_navbar(draw: ImageDraw.ImageDraw, center_x: int, y: int) -> None:
+    bar_w, bar_h = 470, 82
+    x0 = center_x - bar_w // 2
+    draw.rounded_rectangle([(x0, y), (x0 + bar_w, y + bar_h)], radius=bar_h // 2, fill=COLOR_PILL)
+
+    cy = y + bar_h // 2
+    positions = [x0 + 68, x0 + 152, center_x, x0 + bar_w - 152, x0 + bar_w - 68]
+
+    # 1. Home Icon
+    hx = positions[0]
+    draw.polygon([(hx, cy - 14), (hx - 15, cy - 1), (hx + 15, cy - 1)], fill=COLOR_WHITE)
+    draw.rectangle([(hx - 10, cy - 1), (hx + 10, cy + 13)], fill=COLOR_WHITE)
+
+    # 2. Search Icon
+    sx = positions[1]
+    draw.ellipse([(sx - 12, cy - 12), (sx + 6, cy + 6)], outline=COLOR_WHITE, width=3)
+    draw.line([(sx + 4, cy + 4), (sx + 13, cy + 13)], fill=COLOR_WHITE, width=3)
+
+    # 3. Center Blue '+' Circle
+    px = positions[2]
+    pr = 26
+    draw.ellipse([(px - pr, cy - pr), (px + pr, cy + pr)], fill=COLOR_BLUE, outline=COLOR_WHITE, width=2)
+    draw.line([(px - 10, cy), (px + 10, cy)], fill=COLOR_WHITE, width=3)
+    draw.line([(px, cy - 10), (px, cy + 10)], fill=COLOR_WHITE, width=3)
+
+    # 4. User Icon
+    ux = positions[3]
+    draw.ellipse([(ux - 6, cy - 13), (ux + 6, cy - 1)], fill=COLOR_WHITE)
+    draw.pieslice([(ux - 13, cy + 1), (ux + 13, cy + 20)], 180, 360, fill=COLOR_WHITE)
+
+    # 5. Share Icon
+    shx = positions[4]
+    p_left = (shx - 9, cy)
+    p_top = (shx + 9, cy - 10)
+    p_bot = (shx + 9, cy + 10)
+    draw.line([p_left, p_top], fill=COLOR_WHITE, width=3)
+    draw.line([p_left, p_bot], fill=COLOR_WHITE, width=3)
+    for cx_p, cy_p in (p_left, p_top, p_bot):
+        draw.ellipse([(cx_p - 4, cy_p - 4), (cx_p + 4, cy_p + 4)], fill=COLOR_WHITE)
 
 
 # ==========================================
@@ -230,6 +292,7 @@ def _build_banner_sync(
     canvas = None
     cover = None
     left_panel = None
+    scrim = None
     watermark_bg = None
     watermark_overlay = None
     rgb_out = None
@@ -239,104 +302,111 @@ def _build_banner_sync(
             needs_upscale = raw_cover.width < LEFT_W or raw_cover.height < CANVAS_H
             cover = raw_cover.convert("RGB")
 
-        canvas = Image.new("RGBA", (CANVAS_W, CANVAS_H), COLOR_BG_DARK)
+        canvas = Image.new("RGBA", (CANVAS_W, CANVAS_H), COLOR_BG_LIGHT)
+        brand_name = _sanitize_text(getattr(Config, "CHANNEL_BRAND_NAME", "MANHWA FLIX")).upper()
 
-        # --- 1. LEFT SIDE (720x1000): Full Vertical Official HD Cover ---
+        # --- 1. LEFT SIDE (820x1000): Full Vertical HD Cover + Bottom Scrim ---
         left_panel = ImageOps.fit(
             cover, (LEFT_W, CANVAS_H), method=Image.Resampling.LANCZOS, centering=(0.5, 0.2)
         )
         if needs_upscale:
             left_panel = left_panel.filter(
-                ImageFilter.UnsharpMask(radius=1.2, percent=90, threshold=3)
+                ImageFilter.UnsharpMask(radius=1.2, percent=95, threshold=3)
             )
-        canvas.paste(left_panel.convert("RGBA"), (0, 0))
+        left_rgba = left_panel.convert("RGBA")
 
-        # --- 2. RIGHT SIDE (1280x1000): Light Cover Watermark Background ---
+        # Smooth bottom dark gradient for left footer text
+        scrim_h = 220
+        scrim = Image.new("RGBA", (LEFT_W, scrim_h), (0, 0, 0, 0))
+        s_draw = ImageDraw.Draw(scrim)
+        for row in range(scrim_h):
+            alpha = int(190 * ((row / scrim_h) ** 1.5))
+            s_draw.line([(0, row), (LEFT_W, row)], fill=(8, 10, 16, alpha))
+        left_rgba.alpha_composite(scrim, (0, CANVAS_H - scrim_h))
+        canvas.paste(left_rgba, (0, 0))
+        left_rgba.close()
+
+        # --- 2. RIGHT SIDE (1180x1000): Frosted White Editorial Panel ---
         watermark_bg = ImageOps.fit(
-            cover, (RIGHT_W, CANVAS_H), method=Image.Resampling.LANCZOS, centering=(0.5, 0.35)
-        ).filter(ImageFilter.GaussianBlur(radius=8)).convert("RGBA")
-        watermark_overlay = Image.new("RGBA", (RIGHT_W, CANVAS_H), COLOR_WATERMARK_MASK)
+            cover, (RIGHT_W, CANVAS_H), method=Image.Resampling.LANCZOS, centering=(0.5, 0.3)
+        ).filter(ImageFilter.GaussianBlur(radius=3)).convert("RGBA")
+        watermark_overlay = Image.new("RGBA", (RIGHT_W, CANVAS_H), COLOR_FROST_MASK)
         watermark_bg.alpha_composite(watermark_overlay)
         canvas.paste(watermark_bg, (RIGHT_X, 0))
 
         draw = ImageDraw.Draw(canvas, "RGBA")
 
-        # Crisp vertical separator between cover and editorial panel
-        draw.line([(RIGHT_X, 0), (RIGHT_X, CANVAS_H)], fill=COLOR_DIVIDER, width=2)
+        # --- 3. LEFT BOTTOM FOOTER (PROMO TEXT | BRAND) ---
+        font_promo = _load_font(bold=True, size=14)
+        font_left_brand = _load_font(bold=True, size=30)
 
-        # --- 3. RIGHT SIDE TYPOGRAPHY (ZERO OVERLAP) ---
-        pad_x = 84
+        promo_lines = [
+            "STAY CONNECTED FOR EXCITING UPDATES,",
+            "EXCLUSIVE CHAPTERS, RELEASE SCHEDULES, AND",
+            "SNEAK PEEKS INTO UPCOMING MANHWAS......",
+        ]
+        promo_x = 100
+        promo_y = CANVAS_H - 112
+        for idx, pline in enumerate(promo_lines):
+            draw.text((promo_x, promo_y + idx * 20), pline, font=font_promo, fill=(235, 240, 248, 235))
+
+        div_x = 468
+        draw.line([(div_x, promo_y - 4), (div_x, promo_y + 62)], fill=COLOR_WHITE, width=3)
+        draw.text((div_x + 20, promo_y + 12), brand_name, font=font_left_brand, fill=COLOR_WHITE)
+
+        # --- 4. RIGHT TOP HEADER BAR ---
+        pad_x = 88
         text_x = RIGHT_X + pad_x
         max_text_w = RIGHT_W - (pad_x * 2)
 
-        font_brand = _load_font(bold=True, size=24)
-        font_meta = _load_font(bold=True, size=24)
-        font_synopsis = _load_font(bold=False, size=28)
-        font_badge = _load_font(bold=True, size=26)
+        font_top_brand = _load_font(bold=True, size=24)
+        font_tagline = _load_font(bold=True, size=16)
 
-        cursor_y = 92
+        draw.text((text_x, 54), brand_name, font=font_top_brand, fill=COLOR_BLACK)
 
-        # Channel Branding
-        brand_name = _sanitize_text(getattr(Config, "CHANNEL_BRAND_NAME", "MANHWA FLIX")).upper()
-        draw.rectangle([(text_x, cursor_y + 4), (text_x + 6, cursor_y + 28)], fill=COLOR_ACCENT)
-        draw.text((text_x + 20, cursor_y), brand_name, font=font_brand, fill=COLOR_ACCENT)
-        cursor_y += 58
+        tagline = "WHERE EVERY MANHWA MOMENT LIVES FOREVER"
+        tag_w, _ = _text_size(draw, tagline, font_tagline)
+        draw.text((RIGHT_X + RIGHT_W - pad_x - 86 - tag_w, 60), tagline, font=font_tagline, fill=COLOR_TAGLINE)
+        _draw_hamburger(draw, RIGHT_X + RIGHT_W - pad_x - 36, 56)
 
-        # Title (Max 2 Lines, Auto-Sized)
+        # --- 5. TITLE (HEAVY BLACK, MAX 2 LINES) ---
+        cursor_y = 335
         font_title, title_lines, title_line_h = _fit_title(draw, title, max_text_w)
         for line in title_lines:
-            draw.text((text_x, cursor_y), line, font=font_title, fill=COLOR_WHITE)
+            draw.text((text_x, cursor_y), line, font=font_title, fill=COLOR_BLACK)
             cursor_y += title_line_h
-        cursor_y += 18
+        cursor_y += 32
 
-        # Compact Metadata Line (Type • Chapters • Genre/Rating)
-        meta_parts = [_sanitize_text(media_type or "Manhwa")]
-        if chapters:
-            ch_s = _sanitize_text(str(chapters))
-            meta_parts.append(ch_s if "ch" in ch_s.lower() else f"{ch_s} Chapters")
-        if rating:
-            meta_parts.append(f"★ {_sanitize_text(str(rating))}")
-        first_g = _first_genre(genres)
-        if first_g:
-            meta_parts.append(first_g)
-        meta_text = "   •   ".join(meta_parts)
-        draw.text((text_x, cursor_y), meta_text, font=font_meta, fill=COLOR_META)
-        cursor_y += 54
-
-        # Subtle Horizontal Divider
-        draw.line([(text_x, cursor_y), (text_x + max_text_w, cursor_y)], fill=COLOR_DIVIDER, width=2)
-        cursor_y += 38
-
-        # Auto-Truncated Synopsis (3-4 Lines Max, Guaranteed Clearance Above Badge)
-        badge_h = 74
-        badge_y = CANVAS_H - 96 - badge_h
-        available_syn_h = max(140, badge_y - cursor_y - 36)
-        syn_line_h = 44
-        max_syn_lines = max(3, min(4, available_syn_h // syn_line_h))
-
+        # --- 6. SYNOPSIS (CLEAN 4-LINE EDITORIAL PARAGRAPH) ---
+        font_synopsis = _load_font(bold=False, size=25)
         clean_syn = _sanitize_text(censor_text(synopsis)) or "Read all chapters in crisp HD PDF format."
-        syn_lines = _wrap_by_width(draw, clean_syn, font_synopsis, max_text_w, max_lines=max_syn_lines)
+        syn_lines = _wrap_by_width(draw, clean_syn, font_synopsis, max_text_w, max_lines=4)
         for line in syn_lines:
             draw.text((text_x, cursor_y), line, font=font_synopsis, fill=COLOR_SYNOPSIS)
-            cursor_y += syn_line_h
+            cursor_y += 36
 
-        # --- 4. READ NOW UI BADGE ---
-        badge_text = "READ NOW   ›"
-        tw, th = _text_size(draw, badge_text, font_badge)
-        badge_w = tw + 88
+        # --- 7. ACTION ROW: [ READ NOW ] BLACK PILL + BOOKMARK CIRCLE ---
+        pill_y = max(cursor_y + 42, 718)
+        pill_h = 68
+        pill_w = 236
         draw.rounded_rectangle(
-            [(text_x, badge_y), (text_x + badge_w, badge_y + badge_h)],
-            radius=16,
-            fill=COLOR_ACCENT,
-            outline=COLOR_BADGE_BORDER,
-            width=2,
+            [(text_x, pill_y), (text_x + pill_w, pill_y + pill_h)],
+            radius=pill_h // 2,
+            fill=COLOR_PILL,
         )
-        draw.text(
-            (text_x + (badge_w - tw) // 2, badge_y + (badge_h - th) // 2 - 2),
-            badge_text,
-            font=font_badge,
-            fill=COLOR_WHITE,
-        )
+
+        font_btn = _load_font(bold=True, size=22)
+        w1, h1 = _text_size(draw, "READ ", font_btn)
+        w2, _ = _text_size(draw, "NOW", font_btn)
+        start_bx = text_x + (pill_w - (w1 + w2)) // 2
+        start_by = pill_y + (pill_h - h1) // 2 - 2
+        draw.text((start_bx, start_by), "READ ", font=font_btn, fill=COLOR_WHITE)
+        draw.text((start_bx + w1, start_by), "NOW", font=font_btn, fill=COLOR_BLUE)
+
+        _draw_bookmark_circle(draw, text_x + pill_w + 56, pill_y + pill_h // 2, r=34)
+
+        # --- 8. BOTTOM FLOATING NAVBAR ---
+        _draw_bottom_navbar(draw, RIGHT_X + RIGHT_W // 2, CANVAS_H - 116)
 
         # Crisp HD JPEG Export (2000x1000, quality=95, subsampling=0)
         output = io.BytesIO()
@@ -350,7 +420,7 @@ def _build_banner_sync(
         return None
 
     finally:
-        for img in (rgb_out, watermark_overlay, watermark_bg, left_panel, cover, canvas):
+        for img in (rgb_out, watermark_overlay, watermark_bg, scrim, left_panel, cover, canvas):
             if img is not None:
                 try:
                     img.close()
