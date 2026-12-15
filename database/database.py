@@ -194,6 +194,7 @@ class Master:
         username = u.username.lower() if u.username else None
         user_doc = self.new_user(user_id, username)
         user_doc.pop("_id", None)
+        user_doc.pop("username", None)
         try:
             res = await self.user_data.update_one(
                 {"_id": user_id},
