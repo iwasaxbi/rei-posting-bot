@@ -2,32 +2,74 @@
 # Don't Remove Credit
 # Telegram Channel @PROAXBI
 
+import html
 import logging
-import random
-import base64
-import asyncio
 import re
-from pyrogram import Client, filters, enums
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
-from database.database import Seishiro
+from typing import Optional
+
+from pyrogram import Client, enums, filters
+from pyrogram.types import CallbackQuery, Message
+
 from config import Config
-from Plugins.helper import edit_msg_with_pic
+from database.database import Seishiro
+from Plugins.helper import (
+    WAITING_ADD_ADMIN,
+    WAITING_BULK_URLS,
+    WAITING_IST_TIMES,
+    WAITING_POOL_PHOTOS,
+    WAITING_RM_ADMIN,
+    edit_or_anchor_menu,
+    format_ist_12h,
+    kb_admins_panel,
+    kb_cancel,
+    kb_home,
+    kb_photos_panel,
+    kb_pool_upload_done,
+    kb_queue_panel,
+    kb_schedule_panel,
+    kb_settings_main,
+    kb_status_panel,
+    parse_12h_ist_times,
+    safe_delete_message,
+    send_anchor_menu,
+    spawn_bg_task,
+    user_data,
+    user_states,
+)
 
 logger = logging.getLogger(__name__)
-logger.info("PLUGIN LOAD: start.py loaded successfully")
+logger.info("PLUGIN LOAD: start.py (Cron Bot UI Clone) loaded successfully")
 
-# In-memory cache to avoid redundant MongoDB writes on every message/click
-_SEEN_USERS = set()
+_SEEN_USERS: set[int] = set()
+_URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 
-PRIVATE_MODE_MSG = "<b>🔒 ᴘʀɪᴠᴀᴛᴇ ᴍᴏᴅᴇ — ᴏɴʟʏ ᴛʜᴇ ᴏᴡɴᴇʀ ᴄᴀɴ ᴜsᴇ ʙᴏᴛ ғᴇᴀᴛᴜʀᴇs.</b>"
-PRIVATE_MODE_ALERT = "🔒 Private Bot — Only the owner can use bot features."
-
-
-async def _is_admin_user(user_id: int) -> bool:
-    return (user_id == Config.USER_ID) or bool(await Seishiro.is_admin(user_id))
+_POOL_LABELS = {
+    "START": "sᴛᴀʀᴛ ᴘᴏᴏʟ",
+    "SETTINGS": "sᴇᴛᴛɪɴɢs ᴘᴏᴏʟ",
+}
 
 
-async def _track_user_bg(client, update):
+# ============================================================
+# INTERNAL HELPERS (0ms RAM PHOTO POOL + STATE CLEANUP)
+# ============================================================
+def _start_photo() -> Optional[str]:
+    return Seishiro.pick_random_photo("START")
+
+
+def _settings_photo() -> Optional[str]:
+    return Seishiro.pick_random_photo("SETTINGS")
+
+
+def _should_rotate(category: str = "START") -> bool:
+    return len(Seishiro.get_pool_photos(category)) > 1
+
+
+def _clear_state(user_id: int) -> None:
+    user_states.pop(user_id, None)
+    user_data.pop(user_id, None)
+
+
+async def _track_user_bg(client: Client, update) -> None:
     try:
         u = getattr(update, "from_user", None)
         if not u or getattr(u, "is_bot", False):
@@ -38,610 +80,632 @@ async def _track_user_bg(client, update):
         _SEEN_USERS.add(uid)
         await Seishiro.add_user(client, update)
     except Exception as e:
-        logger.debug(f"Global user track error: {e}")
+        logger.debug(f"Background user track ignored: {e}")
 
 
+# ============================================================
+# STRICT ADMIN-ONLY GLOBAL GUARD (group=-1)
+# ============================================================
 @Client.on_message(filters.private, group=-1)
-async def global_message_user_tracker(client, message):
-    asyncio.create_task(_track_user_bg(client, message))
+async def strict_admin_message_guard(client: Client, message: Message):
+    spawn_bg_task(_track_user_bg(client, message))
 
     u = getattr(message, "from_user", None)
     if not u or getattr(u, "is_bot", False):
         return
 
-    if await _is_admin_user(u.id):
+    if await Seishiro.is_admin(u.id):
         return
 
-    # Allow /start (menu preview) and channel deep-links (/start manga_... / /start dl_...)
-    text = (message.text or "").strip()
-    if text == "/start" or text.startswith("/start ") or text.startswith("/start@"):
-        return
-
-    await message.reply_text(PRIVATE_MODE_MSG, parse_mode=enums.ParseMode.HTML)
+    await message.reply_text(
+        Config.MESSAGES["PRIVATE_LOCK"],
+        parse_mode=enums.ParseMode.HTML,
+    )
     message.stop_propagation()
 
 
 @Client.on_callback_query(group=-1)
-async def global_callback_user_tracker(client, callback_query):
-    asyncio.create_task(_track_user_bg(client, callback_query))
+async def strict_admin_callback_guard(client: Client, callback_query: CallbackQuery):
+    spawn_bg_task(_track_user_bg(client, callback_query))
 
     u = getattr(callback_query, "from_user", None)
     if not u or getattr(u, "is_bot", False):
         return
 
-    if await _is_admin_user(u.id):
+    if await Seishiro.is_admin(u.id):
         return
 
-    # Keep subscriber deep-link utilities (FSub verify, share unlock, post-delete close) unlocked
-    data = callback_query.data or ""
-    if data.startswith("fv_") or data in ("confirm_share_unlock", "close_notice"):
-        return
-
-    await callback_query.answer(PRIVATE_MODE_ALERT, show_alert=True)
+    await callback_query.answer(
+        "✕ Private Bot — Admin access only.",
+        show_alert=True,
+    )
     callback_query.stop_propagation()
 
 
-# ==========================================
-# ◈ DEFAULT TEXT BLOCKS (imported by main_settings.py)
-# ==========================================
+# ============================================================
+# CARD TEXT BUILDERS (CRON BOT MONOCHROME AESTHETICS)
+# ============================================================
+async def _build_home_text(first_name: str) -> str:
+    safe_name = html.escape(first_name or "Admin")
+    q_count = await Seishiro.get_queue_count()
+    paused = await Seishiro.is_scheduler_paused()
+    times = await Seishiro.get_post_times()
+    sched_badge = "✕ ᴘᴀᴜsᴇᴅ" if paused else "✓ ᴀᴄᴛɪᴠᴇ"
 
-def _default_start_caption():
+    base = Config.MESSAGES["START"].replace("{first}", safe_name)
     return (
-        "╭─〔 <b>Manga Downloader ✦</b> 〕─╮\n"
-        "╰───────────────╯\n\n"
-        "<blockquote>◈ <i>Fast Manhwa Scraper & Seamless PDF Engine</i>\n"
-        "◈ <i>Download chapters cleanly as <b>PDF</b> or <b>CBZ</b></i></blockquote>"
+        f"{base}\n\n"
+        f"<blockquote>"
+        f"▸ ɪsᴛ ᴛɪᴍᴇ : <code>{format_ist_12h()} IST</code>\n"
+        f"▸ sᴄʜᴇᴅᴜʟᴇʀ : <code>{sched_badge}</code>\n"
+        f"▸ ᴘᴏsᴛ sʟᴏᴛs : <code>{', '.join(times)}</code>\n"
+        f"▸ ǫᴜᴇᴜᴇ : <code>{q_count} ᴘᴇɴᴅɪɴɢ</code>"
+        f"</blockquote>"
     )
 
 
-def _default_about_text():
-    return (
-        "╭─〔 <b>ABOUT MENU</b> 〕─╮\n"
-        "╰───────────────╯\n\n"
-        "<blockquote>◈ <i>High-Performance Manhwa Scraper & PDF Bot</i></blockquote>\n\n"
-        "◈ <b>Info</b>\n"
-        "<blockquote>➤ <b>Stack:</b> Python • Pyrogram • MongoDB\n"
-        "➤ <b>Engine:</b> Seamless 0px-Gap PDF • 512MB Optimized</blockquote>"
+async def _build_queue_text() -> tuple[str, bool]:
+    items = await Seishiro.get_queue_list(limit=15)
+    total = await Seishiro.get_queue_count()
+    if not items:
+        text = (
+            "<b>›› ◈ ᴘᴏsᴛ ǫᴜᴇᴜᴇ (0)</b>\n\n"
+            "<blockquote>▸ ǫᴜᴇᴜᴇ ɪs ᴇᴍᴘᴛʏ.</blockquote>\n"
+            "› ᴛᴀᴘ <b>＋ ʙᴜʟᴋ ᴀᴅᴅ ᴜʀʟs</b> ᴏʀ ᴜsᴇ <code>/add</code> ᴛᴏ ǫᴜᴇᴜᴇ ᴍᴀɴʜᴡᴀs."
+        )
+        return text, False
+
+    lines = []
+    for idx, item in enumerate(items, start=1):
+        label = item.get("title") or item.get("manga_link", "Unknown")
+        if len(label) > 42:
+            label = label[:39] + "..."
+        badge = "✓" if item.get("ready_to_post") else "◈"
+        lines.append(f"{idx}. <code>{badge}</code> {html.escape(label)}")
+
+    extra = f"\n<i>...and {total - len(items)} more in queue.</i>" if total > len(items) else ""
+    text = (
+        f"<b>›› ◈ ᴘᴏsᴛ ǫᴜᴇᴜᴇ ({total})</b>\n\n"
+        f"<blockquote>" + "\n".join(lines) + f"</blockquote>{extra}\n\n"
+        f"▸ <code>✓</code> ʀᴇᴀᴅʏ ᴛᴏ ᴘᴏsᴛ  |  <code>◈</code> ᴡᴀɪᴛɪɴɢ ꜰᴏʀ ᴘʀᴏᴄᴇssɪɴɢ"
     )
+    return text, True
 
 
-def _default_help_text():
-    return (
-        "╭─〔 <b>CORE COMMANDS</b> 〕─╮\n"
-        "╰───────────────╯\n\n"
-        "<blockquote><b>🔍 User Commands</b>\n"
-        "• <code>/start</code> — Open main menu\n"
-        "• <code>/search &lt;name&gt;</code> — Search & download chapters</blockquote>\n\n"
-        "<blockquote><b>👑 Admin Controls</b>\n"
-        "• <code>/rescrape &lt;url&gt;</code> — Re-scrape all chapters from Ch 1\n"
-        "• <code>/rescrape &lt;url&gt; 1-37</code> — Re-scrape specific range\n"
-        "• <code>/stop</code> or <code>/flush</code> — Stop active scrape & clear queue\n"
-        "• <code>/status</code> — Live worker & queue status\n"
-        "• <code>/users</code> — Live database user breakdown\n"
-        "• <code>/sync_users</code> — Recover old user IDs from DB collections</blockquote>"
+async def _build_schedule_text() -> tuple[str, bool]:
+    paused = await Seishiro.is_scheduler_paused()
+    times = await Seishiro.get_post_times()
+    last_slot = await Seishiro.get_last_posted_slot() or "ɴᴏɴᴇ"
+    state_label = "✕ ᴘᴀᴜsᴇᴅ" if paused else "✓ ʀᴜɴɴɪɴɢ"
+
+    text = (
+        "<b>›› ✦ 12-ʜᴏᴜʀ ɪsᴛ sᴄʜᴇᴅᴜʟᴇʀ</b>\n\n"
+        f"<blockquote>"
+        f"▸ sᴛᴀᴛᴜs : <code>{state_label}</code>\n"
+        f"▸ ᴄᴜʀʀᴇɴᴛ ɪsᴛ : <code>{format_ist_12h()} IST</code>\n"
+        f"▸ ᴅᴀɪʟʏ sʟᴏᴛs : <code>{', '.join(times)}</code>\n"
+        f"▸ ʟᴀsᴛ ᴘᴏsᴛᴇᴅ : <code>{html.escape(last_slot)}</code>"
+        f"</blockquote>"
     )
+    return text, paused
 
 
-def _default_lock_caption():
-    return (
-        "╭─〔 <b>Unlock Required</b> 〕─╮\n"
-        "╰───────────────╯\n\n"
-        "<blockquote>◈ <i>Share this bot with <b>1 friend</b> to unlock full access.</i></blockquote>\n\n"
-        "◈ <b>Steps</b>\n"
-        "<blockquote>➤ Tap <b>Share Bot</b> below\n"
-        "➤ Send it to any chat\n"
-        "➤ Tap <b>I've Shared, Unlock</b></blockquote>"
-    )
-
-
-# ==========================================
-# ◈ HELPERS & MENUS
-# ==========================================
-
-async def _get_menu_photo(key: str):
-    """Fetch custom photo from MongoDB, fallback to Config/Default."""
-    photo = await Seishiro.get_ui_photo(key)
-    if photo:
-        return photo
-    if hasattr(Config, "PICS") and Config.PICS:
-        return random.choice(Config.PICS)
-    return "https://ibb.co/Y7JxBDPp"
-
-
-async def _build_start_caption():
-    return await Seishiro.get_ui_text("ui_start", _default_start_caption())
-
-
-async def _build_lock_caption():
-    return await Seishiro.get_ui_text("ui_lock", _default_lock_caption())
-
-
-def _build_start_buttons(is_admin: bool = False):
-    rows = [
-        [
-            InlineKeyboardButton("◈ Search Manga", switch_inline_query_current_chat=""),
-            InlineKeyboardButton("◆ Settings", callback_data="settings_menu")
-        ]
-    ]
-
-    if is_admin:
-        rows.extend([
-            [
-                InlineKeyboardButton("📥 Add to Queue", callback_data="batch_upload_start"),
-                InlineKeyboardButton("🗂️ Manage Queue", callback_data="manage_queue")
-            ],
-            [
-                InlineKeyboardButton("📊 Status", callback_data="view_status_quick"),
-                InlineKeyboardButton("🛑 Stop & Flush", callback_data="flush_queue")
-            ]
-        ])
-
-    rows.append([
-        InlineKeyboardButton("◇ Help", callback_data="help_menu"),
-        InlineKeyboardButton("◉ About", callback_data="about_menu")
-    ])
-    return InlineKeyboardMarkup(rows)
-
-
-def _build_lock_buttons(bot_username):
-    from urllib.parse import quote
-    share_url = f"https://t.me/{bot_username}"
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("◈ Share Bot", url=f"https://t.me/share/url?url={share_url}&text={quote('Check out this manga bot!')}")],
-        [InlineKeyboardButton("✓ I've Shared, Unlock", callback_data="confirm_share_unlock")]
-    ])
-
-
-def _chapter_num_key(ch: dict) -> float:
-    try:
-        nums = re.findall(r'\d+\.?\d*', str(ch.get('chapter_number', '0')))
-        return float(nums[0]) if nums else 0.0
-    except Exception:
-        return 0.0
-
-
-async def _build_status_text(client) -> str:
+async def _build_status_text(client: Client) -> str:
     bot_instance = getattr(client, "bot_instance", None)
-    is_running = bool(bot_instance and bot_instance.processing)
-    monitor_on = await Seishiro.get_monitoring_status()
-    queue_count = await Seishiro.get_queue_count()
+    is_running = bool(bot_instance and getattr(bot_instance, "processing", False))
+    paused = await Seishiro.is_scheduler_paused()
+    q_count = await Seishiro.get_queue_count()
+    ongoing = await Seishiro.get_all_ongoing_mangas()
     upload_state = await Seishiro.get_upload_state()
 
-    worker_line = "🟢 Active (Scraping)" if is_running else "⚪ Idle"
-    sched_line = "🟢 ON" if monitor_on else "🔴 OFF"
+    worker_line = "✓ ᴀᴄᴛɪᴠᴇ (sᴄʀᴀᴘɪɴɢ)" if is_running else "◈ ɪᴅʟᴇ"
+    sched_line = "✕ ᴘᴀᴜsᴇᴅ" if paused else "✓ ᴏɴ"
 
-    progress_line = "<i>None</i>"
+    task_line = "ɴᴏɴᴇ"
     if isinstance(upload_state, dict):
-        title = upload_state.get("manga_title", "Working...")
-        proc = upload_state.get("processed", 0)
-        tot = upload_state.get("total", 0)
-        progress_line = f"<code>{title}</code> ({proc}/{tot})"
+        t = html.escape(str(upload_state.get("manga_title", "Working...")))
+        task_line = f"{t} ({upload_state.get('processed', 0)}/{upload_state.get('total', 0)})"
 
     return (
-        "╭─〔 <b>◈ BOT STATUS</b> 〕─╮\n"
-        "╰───────────────╯\n\n"
-        f"<blockquote>❑ <b>Worker:</b> {worker_line}\n"
-        f"❑ <b>Scheduler:</b> {sched_line}\n"
-        f"❑ <b>Queue Pending:</b> <b>{queue_count}</b>\n"
-        f"❑ <b>Current Task:</b> {progress_line}</blockquote>"
+        "<b>›› ↻ ᴇɴɢɪɴᴇ sᴛᴀᴛᴜs</b>\n\n"
+        f"<blockquote>"
+        f"▸ ɪsᴛ ᴛɪᴍᴇ : <code>{format_ist_12h()} IST</code>\n"
+        f"▸ ᴡᴏʀᴋᴇʀ : <code>{worker_line}</code>\n"
+        f"▸ sᴄʜᴇᴅᴜʟᴇʀ : <code>{sched_line}</code>\n"
+        f"▸ ǫᴜᴇᴜᴇ : <code>{q_count} ᴘᴇɴᴅɪɴɢ</code>\n"
+        f"▸ ᴏɴɢᴏɪɴɢ ᴛʀᴀᴄᴋᴇᴅ : <code>{len(ongoing)}</code>\n"
+        f"▸ ᴄᴜʀʀᴇɴᴛ ᴛᴀsᴋ : <code>{task_line}</code>"
+        f"</blockquote>"
     )
 
 
-async def _send_post_delete_notice(client, chat_id: int, payload: str):
-    bot_info = await client.get_me()
-    refetch_url = f"https://t.me/{bot_info.username}?start={payload}"
-    text = (
-        "╭─〔 <b>Message Deleted</b> 〕─╮\n"
-        "╰───────────────╯\n\n"
-        "<blockquote>◈ <i>Previous files were auto-deleted.</i>\n"
-        "➤ <i>Tap <b>Get Files</b> below to fetch them again, or close this message.</i></blockquote>"
+async def _build_settings_text(client: Client) -> str:
+    me = await client.get_me()
+    bot_username = f"@{me.username}" if me.username else "ʙᴏᴛ"
+    counts = Seishiro.get_pool_counts()
+    admins = await Seishiro.get_admins()
+    redirect_status = "✓ ᴠᴇʀᴄᴇʟ" if Config.REDIRECT_BASE_URL else f"◈ @{Config.FILESTORE_BOT_USERNAME}"
+
+    return (
+        f"<blockquote>✦ sᴇᴛᴛɪɴɢs ᴏꜰ {html.escape(bot_username)}</blockquote>\n\n"
+        f"›› <b>ᴀᴅᴍɪɴs :</b> <code>{len(admins)}</code>\n"
+        f"›› <b>ᴘʜᴏᴛᴏ ᴘᴏᴏʟs :</b> <code>sᴛᴀʀᴛ: {counts['START']} | sᴇᴛᴛɪɴɢs: {counts['SETTINGS']}</code>\n"
+        f"›› <b>ʀᴇᴀᴅ ɴᴏᴡ ʀᴏᴜᴛᴇ :</b> <code>{html.escape(redirect_status)}</code>\n"
+        f"›› <b>ᴏɴɢᴏɪɴɢ ɪɴᴛᴇʀᴠᴀʟ :</b> <code>{Config.ONGOING_CHECK_INTERVAL_HOURS}ʜ</code>"
     )
-    keyboard = InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("◈ Get Files", url=refetch_url),
-            InlineKeyboardButton("⬡ Close", callback_data="close_notice")
-        ]
-    ])
-    try:
-        await client.send_message(
-            chat_id=chat_id,
-            text=text,
-            reply_markup=keyboard,
-            parse_mode=enums.ParseMode.HTML,
-            disable_web_page_preview=True
-        )
-    except Exception as e:
-        logger.error(f"Failed sending post-delete notice: {e}")
 
 
-# ==========================================
-# ◈ COMMANDS & CALLBACKS
-# ==========================================
+def _build_photos_text() -> str:
+    counts = Seishiro.get_pool_counts()
+    return (
+        "<blockquote>✦ ʀᴀɴᴅᴏᴍ ᴘʜᴏᴛᴏs ᴘᴏᴏʟ</blockquote>\n\n"
+        f"›› <b>sᴛᴀʀᴛ :</b> <code>{counts['START']}</code>  |  "
+        f"<b>sᴇᴛᴛɪɴɢs :</b> <code>{counts['SETTINGS']}</code>\n\n"
+        "<i>ᴛᴀᴘ <b>＋ ᴀᴅᴅ</b> ᴛᴏ ᴜᴘʟᴏᴀᴅ ᴍᴜʟᴛɪᴘʟᴇ ᴘʜᴏᴛᴏs ɪɴ ᴀ ʀᴏᴡ, ᴏʀ <b>✕ ᴄʟᴇᴀʀ</b> ᴛᴏ ʀᴇsᴇᴛ.</i>"
+    )
 
-@Client.on_message(filters.command("help") & filters.private)
-async def help_command(client, message):
-    try:
-        await Seishiro.add_user(client, message)
-    except Exception as db_e:
-        logger.error(db_e)
-    caption = await Seishiro.get_ui_text("ui_help", _default_help_text())
-    buttons = InlineKeyboardMarkup([[InlineKeyboardButton("⌂ Home", callback_data="start_menu")]])
-    await message.reply_text(caption, reply_markup=buttons, parse_mode=enums.ParseMode.HTML)
+
+async def _build_channels_text() -> str:
+    main_ch = await Seishiro.get_default_channel()
+    dump_ch = await Seishiro.get_dump_channel()
+    upd_ch = await Seishiro.get_updates_channel()
+    log_ch = await Seishiro.get_log_channel()
+
+    fmt = lambda v: f"<code>{v}</code>" if v else "<code>✗ ɴᴏᴛ sᴇᴛ</code>"
+    return (
+        "<blockquote>✦ ᴄʜᴀɴɴᴇʟ ʀᴏᴜᴛɪɴɢ</blockquote>\n\n"
+        f"▸ <b>ᴍᴀɪɴ ᴄʜᴀɴɴᴇʟ :</b> {fmt(main_ch)}\n"
+        f"▸ <b>ᴅʙ / ᴅᴜᴍᴘ ᴄʜᴀɴɴᴇʟ :</b> {fmt(dump_ch)}\n"
+        f"▸ <b>ᴜᴘᴅᴀᴛᴇs ᴄʜᴀɴɴᴇʟ :</b> {fmt(upd_ch)}\n"
+        f"▸ <b>ʟᴏɢ ᴄʜᴀɴɴᴇʟ :</b> {fmt(log_ch)}\n\n"
+        "<i>ᴄᴏɴꜰɪɢᴜʀᴇ ᴠɪᴀ ᴇɴᴠ ᴠᴀʀs ᴏʀ ᴀᴅᴍɪɴ ᴄᴏᴍᴍᴀɴᴅs.</i>"
+    )
+
+
+async def _build_admins_text() -> str:
+    admins = await Seishiro.get_admins()
+    admin_ids = ", ".join(f"<code>{aid}</code>" for aid in admins)
+    return (
+        "<blockquote>✦ ᴀᴅᴍɪɴ sᴇᴛᴛɪɴɢs</blockquote>\n\n"
+        f"<b>ᴀᴅᴍɪɴ ɪᴅs :</b> {admin_ids}\n\n"
+        "<i>ᴜsᴇ ᴛʜᴇ ʙᴜᴛᴛᴏɴs ʙᴇʟᴏᴡ ᴛᴏ ᴀᴅᴅ ᴏʀ ʀᴇᴍᴏᴠᴇ ᴀᴅᴍɪɴs.</i>"
+    )
+
+
+# ============================================================
+# COMMANDS: /start, /add, /queue, /settime, /pause, /resume, /status
+# ============================================================
+@Client.on_message(filters.command("start") & filters.private)
+async def cmd_start(client: Client, message: Message):
+    user = message.from_user
+    _clear_state(user.id)
+    text = await _build_home_text(user.first_name)
+    await send_anchor_menu(
+        client=client,
+        user_id=user.id,
+        chat_id=message.chat.id,
+        text=text,
+        reply_markup=kb_home(),
+        user_msg_id=message.message_id,
+        photo=_start_photo(),
+    )
+
+
+@Client.on_message(filters.command("add") & filters.private)
+async def cmd_add(client: Client, message: Message):
+    user_id = message.from_user.id
+    raw = message.text.split(None, 1)[1].strip() if len(message.command) > 1 else ""
+
+    if raw:
+        await _process_bulk_urls(client, user_id, message.chat.id, raw, message.message_id)
+        return
+
+    user_states[user_id] = WAITING_BULK_URLS
+    await send_anchor_menu(
+        client=client,
+        user_id=user_id,
+        chat_id=message.chat.id,
+        text=Config.MESSAGES["ADD_URLS_PROMPT"],
+        reply_markup=kb_cancel("rei:home"),
+        user_msg_id=message.message_id,
+        photo=_start_photo(),
+    )
+
+
+@Client.on_message(filters.command("queue") & filters.private)
+async def cmd_queue(client: Client, message: Message):
+    _clear_state(message.from_user.id)
+    text, has_items = await _build_queue_text()
+    await send_anchor_menu(
+        client=client,
+        user_id=message.from_user.id,
+        chat_id=message.chat.id,
+        text=text,
+        reply_markup=kb_queue_panel(has_items),
+        user_msg_id=message.message_id,
+        photo=_start_photo(),
+    )
+
+
+@Client.on_message(filters.command("settime") & filters.private)
+async def cmd_settime(client: Client, message: Message):
+    user_id = message.from_user.id
+    raw = message.text.split(None, 1)[1].strip() if len(message.command) > 1 else ""
+
+    if raw:
+        await _process_ist_times(client, user_id, message.chat.id, raw, message.message_id)
+        return
+
+    user_states[user_id] = WAITING_IST_TIMES
+    await send_anchor_menu(
+        client=client,
+        user_id=user_id,
+        chat_id=message.chat.id,
+        text=Config.MESSAGES["SETTIME_PROMPT"],
+        reply_markup=kb_cancel("rei:schedule"),
+        user_msg_id=message.message_id,
+        photo=_start_photo(),
+    )
+
+
+@Client.on_message(filters.command("pause") & filters.private)
+async def cmd_pause(client: Client, message: Message):
+    await Seishiro.set_scheduler_paused(True)
+    text, paused = await _build_schedule_text()
+    await send_anchor_menu(
+        client=client,
+        user_id=message.from_user.id,
+        chat_id=message.chat.id,
+        text="✕ sᴄʜᴇᴅᴜʟᴇʀ ᴘᴀᴜsᴇᴅ.\n\n" + text,
+        reply_markup=kb_schedule_panel(paused),
+        user_msg_id=message.message_id,
+        photo=_start_photo(),
+    )
+
+
+@Client.on_message(filters.command("resume") & filters.private)
+async def cmd_resume(client: Client, message: Message):
+    await Seishiro.set_scheduler_paused(False)
+    text, paused = await _build_schedule_text()
+    await send_anchor_menu(
+        client=client,
+        user_id=message.from_user.id,
+        chat_id=message.chat.id,
+        text="✓ sᴄʜᴇᴅᴜʟᴇʀ ʀᴇsᴜᴍᴇᴅ.\n\n" + text,
+        reply_markup=kb_schedule_panel(paused),
+        user_msg_id=message.message_id,
+        photo=_start_photo(),
+    )
 
 
 @Client.on_message(filters.command("status") & filters.private)
-async def status_command(client, message):
-    if not await _is_admin_user(message.from_user.id):
-        return
+async def cmd_status(client: Client, message: Message):
+    _clear_state(message.from_user.id)
     text = await _build_status_text(client)
-    buttons = InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("🔄 Refresh", callback_data="view_status_quick"),
-            InlineKeyboardButton("🛑 Stop & Flush", callback_data="flush_queue")
-        ],
-        [InlineKeyboardButton("⌂ Home", callback_data="start_menu")]
-    ])
-    await message.reply_text(text, reply_markup=buttons, parse_mode=enums.ParseMode.HTML)
+    await send_anchor_menu(
+        client=client,
+        user_id=message.from_user.id,
+        chat_id=message.chat.id,
+        text=text,
+        reply_markup=kb_status_panel(),
+        user_msg_id=message.message_id,
+        photo=_start_photo(),
+    )
 
 
-@Client.on_callback_query(filters.regex("^view_status_quick$"))
-async def view_status_quick_cb(client, callback_query):
-    if not await _is_admin_user(callback_query.from_user.id):
-        await callback_query.answer("❌ Admins only.", show_alert=True)
-        return
-    text = await _build_status_text(client)
-    buttons = InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("🔄 Refresh", callback_data="view_status_quick"),
-            InlineKeyboardButton("🛑 Stop & Flush", callback_data="flush_queue")
-        ],
-        [InlineKeyboardButton("« Back", callback_data="start_menu")]
-    ])
-    await edit_msg_with_pic(callback_query.message, text, buttons)
-    await callback_query.answer()
+# ============================================================
+# CALLBACK NAVIGATION (ZERO-FLICKER IN-PLACE TRANSITIONS)
+# ============================================================
+@Client.on_callback_query(filters.regex(r"^rei:"))
+async def rei_ui_callbacks(client: Client, callback_query: CallbackQuery):
+    user = callback_query.from_user
+    user_id = user.id
+    chat_id = callback_query.message.chat.id
+    msg_id = callback_query.message.id
+    data = callback_query.data
 
-
-@Client.on_message(filters.command("start"), group=1)
-async def start_msg(client, message):
-    try:
-        # Always register user immediately before FSub, Share-Gate, or deep-link early returns
-        try:
-            await Seishiro.add_user(client, message)
-        except Exception as db_e:
-            logger.error(db_e)
-
-        from Plugins.helper import check_fsub
-        missing = await check_fsub(client, message.from_user.id)
-        if missing:
-            buttons = []
-            temp_row = []
-            for i, ch in enumerate(missing, start=1):
-                temp_row.append(InlineKeyboardButton(f"✦ Channel {i}", url=ch['url']))
-                if len(temp_row) == 2:
-                    buttons.append(temp_row)
-                    temp_row = []
-            if temp_row:
-                buttons.append(temp_row)
-
-            if len(message.command) > 1:
-                deep_link = message.command[1]
-                if len(deep_link) > 60:
-                    bot_info = await client.get_me()
-                    buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", url=f"https://t.me/{bot_info.username}?start={deep_link}")])
-                else:
-                    buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", callback_data=f"fv_{deep_link}")])
-            else:
-                buttons.append([InlineKeyboardButton("✓ I've Joined, Continue", callback_data="fv_none")])
-
-            fsub_pic = await _get_menu_photo("fsub")
-            fsub_caption = (
-                "╭─〔 <b>Access Restricted 🔒</b> 〕─╮\n"
-                "╰───────────────╯\n\n"
-                "<blockquote>◈ <i>Please join our official updates channels to continue.</i></blockquote>\n\n"
-                "<b>How to Unlock:</b>\n"
-                "<blockquote>➤ Join the channels linked below.\n"
-                "➤ Tap <b>Continue</b> to verify.</blockquote>"
-            )
-            await message.reply_photo(
-                photo=fsub_pic,
-                caption=fsub_caption,
-                reply_markup=InlineKeyboardMarkup(buttons),
-                parse_mode=enums.ParseMode.HTML
-            )
-            return
-
-        from Plugins.helper import check_share_gate
-        is_unlocked = await check_share_gate(message.from_user.id)
-        if not is_unlocked:
-            await message.reply_text(
-                await _build_lock_caption(),
-                reply_markup=_build_lock_buttons(client.me.username),
-                parse_mode=enums.ParseMode.HTML
-            )
-            return
-
-        if len(message.command) > 1:
-            payload = message.command[1]
-
-            # ◈ 1. SINGLE CHAPTER DOWNLOAD ◈
-            if payload.startswith("dl_"):
-                chapter_id = payload.replace("dl_", "")
-                file_id = await Seishiro.get_chapter_file(chapter_id)
-                if file_id:
-                    try:
-                        sent_msg = await message.reply_document(file_id)
-                        alert_msg = await message.reply_text(
-                            "╭─〔 <b>Auto-Delete Active</b> 〕─╮\n"
-                            "<blockquote>◈ <i>This file will be deleted in <b>5 Minutes</b>.</i>\n"
-                            "➤ <i>Forward it to Saved Messages immediately!</i></blockquote>",
-                            parse_mode=enums.ParseMode.HTML
-                        )
-
-                        async def auto_delete_task(m1, m2, cid, pl):
-                            await asyncio.sleep(300)
-                            for m in (m1, m2):
-                                try:
-                                    await m.delete()
-                                except Exception:
-                                    pass
-                            await _send_post_delete_notice(client, cid, pl)
-
-                        asyncio.create_task(auto_delete_task(sent_msg, alert_msg, message.chat.id, payload))
-                    except Exception as e:
-                        logger.error(f"Failed sending file {file_id}: {e}")
-                        await message.reply("◆ error sending file. it might have been deleted.")
-                else:
-                    await message.reply("◆ file not found or deleted from db.")
-                return
-
-            # ◈ 2. MASTER LINK BATCH SENDER / DEEP LINK ◈
-            elif payload.startswith("manga_"):
-                param = payload.replace("manga_", "")
-
-                if "_" in param:
-                    from Plugins.search import get_api_class
-                    parts = payload.split("_", 2)
-                    if len(parts) < 3:
-                        await message.reply("◆ invalid link.")
-                        return
-                    _, source, manga_id = parts
-                    api_class = get_api_class(source)
-                    if not api_class:
-                        await message.reply(f"◆ source \"{source}\" unavailable.")
-                        return
-
-                    status = await message.reply("◈ fetching manga details...")
-                    try:
-                        async with api_class(Config) as api:
-                            info = await api.get_manga_info(manga_id)
-                        if not info:
-                            await status.edit_text("◆ manga not found, it may have been removed.")
-                            return
-                    except Exception as e:
-                        logger.error(f"Deep-link fetch failed: {e}")
-                        await status.edit_text(
-                            "◆ could not load this manga.\n\n<blockquote>try searching again.</blockquote>",
-                            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("◈ Search", switch_inline_query_current_chat="")]]),
-                            parse_mode=enums.ParseMode.HTML
-                        )
-                        return
-
-                    title = info.get('title', 'Unknown')
-                    cover = info.get('cover_url') or "https://dummyimage.com/150x200/2b2b2b/ffffff.jpg&text=No+Cover"
-                    buttons = InlineKeyboardMarkup([
-                        [InlineKeyboardButton("◈ Open", callback_data=f"dlstart_{source}_{manga_id}")],
-                        [InlineKeyboardButton("⌂ Home", callback_data="start_menu"), InlineKeyboardButton("⬡ Close", callback_data="stats_close")]
-                    ])
-                    try:
-                        await status.delete()
-                        await message.reply_photo(
-                            photo=cover,
-                            caption=f"<b>{title}</b>\n<blockquote>◈ Source: {source}</blockquote>",
-                            reply_markup=buttons,
-                            parse_mode=enums.ParseMode.HTML
-                        )
-                    except Exception:
-                        await message.reply_text(
-                            f"<b>{title}</b>\n<blockquote>◈ Source: {source}</blockquote>",
-                            reply_markup=buttons,
-                            parse_mode=enums.ParseMode.HTML
-                        )
-                    return
-
-                else:
-                    def decode_payload(string):
-                        padding = 4 - (len(string) % 4)
-                        if padding != 4:
-                            string += "=" * padding
-                        try:
-                            return base64.urlsafe_b64decode(string).decode("utf-8")
-                        except Exception:
-                            return string
-
-                    manga_id = decode_payload(param)
-                    status = await message.reply("◈ <i>Accessing Vault...</i>", parse_mode=enums.ParseMode.HTML)
-
-                    chapters = await Seishiro.get_uploaded_chapters(manga_id=manga_id, limit=300)
-                    if not chapters:
-                        await status.edit_text("❌ <b>Files Not Found.</b> They might have been removed from the server.", parse_mode=enums.ParseMode.HTML)
-                        return
-
-                    await status.edit_text(f"✅ Found <b>{len(chapters)}</b> chapters! Sending them now...", parse_mode=enums.ParseMode.HTML)
-                    chapters = sorted(chapters, key=_chapter_num_key)
-
-                    success_count = 0
-                    sent_messages = []
-                    for ch in chapters:
-                        file_id = ch.get("file_id")
-                        if file_id:
-                            try:
-                                msg = await message.reply_document(file_id)
-                                sent_messages.append(msg)
-                                success_count += 1
-                                await asyncio.sleep(0.4)
-                            except Exception as e:
-                                logger.error(f"Failed sending file: {e}")
-
-                    if success_count > 0:
-                        alert_msg = await status.edit_text(
-                            f"╭─〔 <b>Batch Complete</b> 〕─╮\n"
-                            f"<blockquote>✦ Sent <b>{success_count}</b> chapters successfully.</blockquote>\n\n"
-                            f"╭─〔 <b>Auto-Delete Active</b> 〕─╮\n"
-                            f"<blockquote>◈ <i>These files will be deleted in <b>5 Minutes</b>.</i>\n"
-                            f"➤ <i>Forward them to Saved Messages immediately!</i></blockquote>",
-                            parse_mode=enums.ParseMode.HTML
-                        )
-                        sent_messages.append(alert_msg)
-
-                        async def batch_auto_delete(msgs, cid, pl):
-                            await asyncio.sleep(300)
-                            for m in msgs:
-                                try:
-                                    await m.delete()
-                                except Exception:
-                                    pass
-                            await _send_post_delete_notice(client, cid, pl)
-
-                        asyncio.create_task(batch_auto_delete(sent_messages, message.chat.id, payload))
-                    else:
-                        await status.edit_text("❌ Could not send files.")
-                    return
-
-        try:
-            if await Seishiro.is_user_banned(message.from_user.id):
-                await message.reply_text("<b>◆ access denied</b>\n\n<blockquote>you are banned from using this bot.</blockquote>", parse_mode=enums.ParseMode.HTML)
-                return
-        except Exception as db_e:
-            logger.error(db_e)
-
-        is_admin = await _is_admin_user(message.from_user.id)
-        caption = await _build_start_caption()
-        START_PIC = await _get_menu_photo("start")
-        buttons = _build_start_buttons(is_admin=is_admin)
-
-        try:
-            await message.reply_photo(
-                photo=START_PIC,
-                caption=caption,
-                reply_markup=buttons,
-                parse_mode=enums.ParseMode.HTML
-            )
-        except Exception as img_e:
-            logger.error(img_e)
-            await message.reply_text(
-                text=caption,
-                reply_markup=buttons,
-                parse_mode=enums.ParseMode.HTML,
-                disable_web_page_preview=True
-            )
-    except Exception as e:
-        logger.error(e, exc_info=True)
-
-
-@Client.on_callback_query(filters.regex("^start_menu$"))
-async def start_menu_cb(client, callback_query):
-    try:
-        is_admin = await _is_admin_user(callback_query.from_user.id)
-        caption = await _build_start_caption()
-        pic = await _get_menu_photo("start")
-        buttons = _build_start_buttons(is_admin=is_admin)
-        await edit_msg_with_pic(callback_query.message, caption, buttons, pic_url=pic)
+    if data == "rei:home":
         await callback_query.answer()
-    except Exception as e:
-        logger.error(e)
-
-
-@Client.on_callback_query(filters.regex("^about_menu$"))
-async def about_menu_cb(client, callback_query):
-    try:
-        caption = await Seishiro.get_ui_text("ui_about", _default_about_text())
-        pic = await _get_menu_photo("about")
-        buttons = [[InlineKeyboardButton("« Back", callback_data="start_menu")]]
-        await edit_msg_with_pic(callback_query.message, caption, InlineKeyboardMarkup(buttons), pic_url=pic)
-        await callback_query.answer()
-    except Exception as e:
-        logger.error(e)
-
-
-@Client.on_callback_query(filters.regex("^help_menu$"))
-async def help_menu(client, callback_query):
-    try:
-        caption = await Seishiro.get_ui_text("ui_help", _default_help_text())
-        pic = await _get_menu_photo("help")
-        buttons = [[InlineKeyboardButton("« Back", callback_data="start_menu")]]
-        await edit_msg_with_pic(callback_query.message, caption, InlineKeyboardMarkup(buttons), pic_url=pic)
-        await callback_query.answer()
-    except Exception as e:
-        logger.error(e)
-
-
-@Client.on_callback_query(filters.regex("^confirm_share_unlock$"))
-async def confirm_share_unlock_cb(client, callback_query):
-    try:
-        await Seishiro.add_user(client, callback_query)
-        await Seishiro.unlock_user(callback_query.from_user.id)
-        await callback_query.answer("Unlocked! Enjoy the bot.", show_alert=True)
-
-        is_admin = await _is_admin_user(callback_query.from_user.id)
-        caption = await _build_start_caption()
-        START_PIC = await _get_menu_photo("start")
-        buttons = _build_start_buttons(is_admin=is_admin)
-
-        try:
-            await callback_query.message.delete()
-        except Exception:
-            pass
-        await client.send_photo(
-            chat_id=callback_query.from_user.id,
-            photo=START_PIC,
-            caption=caption,
-            reply_markup=buttons,
-            parse_mode=enums.ParseMode.HTML
+        _clear_state(user_id)
+        text = await _build_home_text(user.first_name)
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, text, kb_home(), msg_id,
+            photo=_start_photo(), media_changed=_should_rotate("START"),
         )
-    except Exception as e:
-        logger.error(e)
-        await callback_query.answer("Something went wrong, try again.", show_alert=True)
+
+    elif data == "rei:add_queue":
+        await callback_query.answer()
+        user_states[user_id] = WAITING_BULK_URLS
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, Config.MESSAGES["ADD_URLS_PROMPT"],
+            kb_cancel("rei:home"), msg_id, photo=_start_photo(),
+        )
+
+    elif data == "rei:queue":
+        await callback_query.answer()
+        _clear_state(user_id)
+        text, has_items = await _build_queue_text()
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, text, kb_queue_panel(has_items), msg_id,
+            photo=_start_photo(), media_changed=_should_rotate("START"),
+        )
+
+    elif data == "rei:clear_queue":
+        await Seishiro.clear_queue()
+        await callback_query.answer("✓ Queue cleared.")
+        text, has_items = await _build_queue_text()
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, text, kb_queue_panel(has_items), msg_id,
+            photo=_start_photo(),
+        )
+
+    elif data == "rei:schedule":
+        await callback_query.answer()
+        _clear_state(user_id)
+        text, paused = await _build_schedule_text()
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, text, kb_schedule_panel(paused), msg_id,
+            photo=_start_photo(), media_changed=_should_rotate("START"),
+        )
+
+    elif data == "rei:set_times":
+        await callback_query.answer()
+        user_states[user_id] = WAITING_IST_TIMES
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, Config.MESSAGES["SETTIME_PROMPT"],
+            kb_cancel("rei:schedule"), msg_id, photo=_start_photo(),
+        )
+
+    elif data == "rei:toggle_pause":
+        current = await Seishiro.is_scheduler_paused()
+        await Seishiro.set_scheduler_paused(not current)
+        await callback_query.answer("✓ Scheduler resumed." if current else "✕ Scheduler paused.")
+        text, paused = await _build_schedule_text()
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, text, kb_schedule_panel(paused), msg_id,
+            photo=_start_photo(),
+        )
+
+    elif data == "rei:status":
+        await callback_query.answer("↻ Refreshed")
+        _clear_state(user_id)
+        text = await _build_status_text(client)
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, text, kb_status_panel(), msg_id,
+            photo=_start_photo(), media_changed=_should_rotate("START"),
+        )
+
+    elif data == "rei:settings":
+        await callback_query.answer()
+        _clear_state(user_id)
+        text = await _build_settings_text(client)
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, text, kb_settings_main(), msg_id,
+            photo=_settings_photo(), media_changed=_should_rotate("SETTINGS"),
+        )
+
+    elif data == "rei:channels":
+        await callback_query.answer()
+        _clear_state(user_id)
+        text = await _build_channels_text()
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, text, kb_cancel("rei:settings"), msg_id,
+            photo=_settings_photo(),
+        )
+
+    elif data == "rei:photos":
+        await callback_query.answer()
+        _clear_state(user_id)
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, _build_photos_text(), kb_photos_panel(), msg_id,
+            photo=_settings_photo(), media_changed=_should_rotate("SETTINGS"),
+        )
+
+    elif data.startswith("rei:pool_add:"):
+        cat = data.split(":")[-1].upper()
+        if cat not in _POOL_LABELS:
+            await callback_query.answer("✕ Invalid pool.", show_alert=True)
+            return
+        await callback_query.answer()
+        user_states[user_id] = WAITING_POOL_PHOTOS
+        user_data[user_id] = {"pool_cat": cat, "added_session": 0}
+        total = len(Seishiro.get_pool_photos(cat))
+        prompt = (
+            f"<blockquote>＋ ᴀᴅᴅ ᴛᴏ {_POOL_LABELS[cat]}</blockquote>\n\n"
+            f"›› <b>ᴄᴜʀʀᴇɴᴛ ᴄᴏᴜɴᴛ :</b> <code>{total}</code>\n\n"
+            "▸ sᴇɴᴅ ᴏɴᴇ ᴏʀ ᴍᴏʀᴇ ᴘʜᴏᴛᴏs (ᴏʀ ɪᴍᴀɢᴇ ᴜʀʟs) ɪɴ ᴀ ʀᴏᴡ.\n"
+            "› ᴛᴀᴘ <b>✓ ᴅᴏɴᴇ</b> ᴡʜᴇɴ ꜰɪɴɪsʜᴇᴅ."
+        )
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, prompt, kb_pool_upload_done(), msg_id,
+            photo=_settings_photo(),
+        )
+
+    elif data.startswith("rei:pool_clear:"):
+        cat = data.split(":")[-1].upper()
+        if cat not in _POOL_LABELS:
+            await callback_query.answer("✕ Invalid pool.", show_alert=True)
+            return
+        await Seishiro.clear_pool_photos(cat)
+        await callback_query.answer(f"✓ {cat} pool cleared.")
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, _build_photos_text(), kb_photos_panel(), msg_id,
+            photo=_settings_photo(), media_changed=True,
+        )
+
+    elif data == "rei:admins":
+        if user_id != Config.USER_ID:
+            await callback_query.answer("✕ Owner only.", show_alert=True)
+            return
+        await callback_query.answer()
+        _clear_state(user_id)
+        text = await _build_admins_text()
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, text, kb_admins_panel(), msg_id,
+            photo=_settings_photo(),
+        )
+
+    elif data == "rei:add_admin":
+        if user_id != Config.USER_ID:
+            await callback_query.answer("✕ Owner only.", show_alert=True)
+            return
+        await callback_query.answer()
+        user_states[user_id] = WAITING_ADD_ADMIN
+        prompt = (
+            "<blockquote>＋ ᴀᴅᴅ ᴀᴅᴍɪɴ</blockquote>\n\n"
+            "▸ sᴇɴᴅ ᴜsᴇʀ ɪᴅ(s) sᴇᴘᴀʀᴀᴛᴇᴅ ʙʏ sᴘᴀᴄᴇ.\n"
+            "› ᴇxᴀᴍᴘʟᴇ : <code>123456789 987654321</code>"
+        )
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, prompt, kb_cancel("rei:admins"), msg_id,
+            photo=_settings_photo(),
+        )
+
+    elif data == "rei:rm_admin":
+        if user_id != Config.USER_ID:
+            await callback_query.answer("✕ Owner only.", show_alert=True)
+            return
+        await callback_query.answer()
+        user_states[user_id] = WAITING_RM_ADMIN
+        prompt = (
+            "<blockquote>✕ ʀᴇᴍᴏᴠᴇ ᴀᴅᴍɪɴ</blockquote>\n\n"
+            "▸ sᴇɴᴅ ᴀᴅᴍɪɴ ᴜsᴇʀ ɪᴅ(s) sᴇᴘᴀʀᴀᴛᴇᴅ ʙʏ sᴘᴀᴄᴇ.\n"
+            "› ᴏᴡɴᴇʀ ɪᴅ ᴄᴀɴɴᴏᴛ ʙᴇ ʀᴇᴍᴏᴠᴇᴅ."
+        )
+        await edit_or_anchor_menu(
+            client, user_id, chat_id, prompt, kb_cancel("rei:admins"), msg_id,
+            photo=_settings_photo(),
+        )
 
 
-@Client.on_callback_query(filters.regex("^fv_(.*)$"))
-async def fsub_verify_cb(client, callback_query):
-    try:
-        deep_link = callback_query.matches[0].group(1)
+# ============================================================
+# STATE INPUT HANDLERS (BULK URLS, 12H IST TIMES, PHOTO POOL, ADMINS)
+# ============================================================
+async def _process_bulk_urls(
+    client: Client, user_id: int, chat_id: int, raw_text: str, user_msg_id: int
+):
+    urls = _URL_RE.findall(raw_text or "")
+    added = 0
+    skipped = 0
 
-        from Plugins.helper import check_fsub
-        missing = await check_fsub(client, callback_query.from_user.id)
-        if missing:
-            await callback_query.answer("❌ You haven't joined all channels yet! Please join first.", show_alert=True)
+    for url in urls[:30]:
+        if await Seishiro.is_url_in_queue(url):
+            skipped += 1
+            continue
+        ok = await Seishiro.add_to_queue(manga_link=url)
+        if ok:
+            added += 1
+
+    _clear_state(user_id)
+    q_text, has_items = await _build_queue_text()
+    summary = (
+        f"✓ ᴀᴅᴅᴇᴅ <code>{added}</code> ᴜʀʟ(s) | ◈ sᴋɪᴘᴘᴇᴅ <code>{skipped}</code> ᴅᴜᴘʟɪᴄᴀᴛᴇ(s)\n\n"
+        if urls
+        else "✕ ɴᴏ ᴠᴀʟɪᴅ <code>http/https</code> ᴜʀʟs ꜰᴏᴜɴᴅ.\n\n"
+    )
+    await send_anchor_menu(
+        client, user_id, chat_id, summary + q_text,
+        kb_queue_panel(has_items), user_msg_id=user_msg_id, photo=_start_photo(),
+    )
+
+
+async def _process_ist_times(
+    client: Client, user_id: int, chat_id: int, raw_text: str, user_msg_id: int
+):
+    valid, invalid = parse_12h_ist_times(raw_text)
+    if not valid:
+        err = (
+            "<b>›› ✕ ɪɴᴠᴀʟɪᴅ ᴛɪᴍᴇ ꜰᴏʀᴍᴀᴛ</b>\n\n"
+            "<blockquote>▸ ᴜsᴇ sᴛʀɪᴄᴛ 12-ʜᴏᴜʀ ᴀᴍ/ᴘᴍ ɪsᴛ ꜰᴏʀᴍᴀᴛ.\n"
+            "› ᴇxᴀᴍᴘʟᴇ : <code>12:00 PM, 6:00 PM, 9:30 PM</code></blockquote>"
+        )
+        await send_anchor_menu(
+            client, user_id, chat_id, err, kb_cancel("rei:schedule"),
+            user_msg_id=user_msg_id, photo=_start_photo(),
+        )
+        return
+
+    await Seishiro.set_post_times(valid)
+    _clear_state(user_id)
+    sched_text, paused = await _build_schedule_text()
+    note = f"✓ ᴜᴘᴅᴀᴛᴇᴅ ɪsᴛ sʟᴏᴛs: <code>{', '.join(valid)}</code>"
+    if invalid:
+        note += f"\n◈ ɪɢɴᴏʀᴇᴅ ɪɴᴠᴀʟɪᴅ: <code>{html.escape(', '.join(invalid))}</code>"
+    await send_anchor_menu(
+        client, user_id, chat_id, note + "\n\n" + sched_text,
+        kb_schedule_panel(paused), user_msg_id=user_msg_id, photo=_start_photo(),
+    )
+
+
+@Client.on_message(filters.private & ~filters.command(["start", "add", "queue", "settime", "pause", "resume", "status"]), group=2)
+async def rei_state_input_handler(client: Client, message: Message):
+    user_id = message.from_user.id
+    state = user_states.get(user_id)
+    if not state:
+        return
+
+    if state == WAITING_BULK_URLS:
+        await _process_bulk_urls(client, user_id, message.chat.id, message.text or "", message.message_id)
+        message.stop_propagation()
+
+    elif state == WAITING_IST_TIMES:
+        await _process_ist_times(client, user_id, message.chat.id, message.text or "", message.message_id)
+        message.stop_propagation()
+
+    elif state == WAITING_POOL_PHOTOS:
+        info = user_data.get(user_id) or {}
+        cat = info.get("pool_cat")
+        if cat not in _POOL_LABELS:
+            _clear_state(user_id)
             return
 
-        await callback_query.answer("✅ Verified successfully!", show_alert=False)
+        new_val = ""
+        if message.photo:
+            new_val = message.photo.file_id
+        elif message.text and message.text.strip().startswith(("http://", "https://")):
+            new_val = message.text.strip()
 
-        try:
-            await callback_query.message.delete()
-        except Exception:
-            pass
+        spawn_bg_task(safe_delete_message(client, message.chat.id, message.message_id))
+        if not new_val:
+            return
 
-        mock_message = callback_query.message
-        mock_message.from_user = callback_query.from_user
+        total = await Seishiro.add_pool_photo(cat, new_val)
+        added_session = int(info.get("added_session", 0)) + 1
+        user_data[user_id] = {"pool_cat": cat, "added_session": added_session}
 
-        if deep_link != "none":
-            mock_message.command = ["start", deep_link]
-            mock_message.text = f"/start {deep_link}"
-        else:
-            mock_message.command = ["start"]
-            mock_message.text = "/start"
+        status_text = (
+            f"<blockquote>＋ ᴀᴅᴅ ᴛᴏ {_POOL_LABELS[cat]}</blockquote>\n\n"
+            f"✓ ᴀᴅᴅᴇᴅ <code>+{added_session}</code> ᴛʜɪs sᴇssɪᴏɴ\n"
+            f"›› <b>ᴛᴏᴛᴀʟ ɪɴ ᴘᴏᴏʟ :</b> <code>{total}</code>\n\n"
+            "▸ sᴇɴᴅ ᴍᴏʀᴇ ᴘʜᴏᴛᴏs ᴏʀ ᴛᴀᴘ <b>✓ ᴅᴏɴᴇ</b>."
+        )
+        await edit_or_anchor_menu(
+            client, user_id, message.chat.id, status_text,
+            kb_pool_upload_done(), photo=_settings_photo(),
+        )
+        message.stop_propagation()
 
-        await start_msg(client, mock_message)
-
-    except Exception as e:
-        logger.error(f"FSub verify error: {e}")
-        await callback_query.answer("Something went wrong, please send /start again.", show_alert=True)
-
-
-@Client.on_callback_query(filters.regex("^close_notice$"))
-async def close_notice_cb(client, callback_query):
-    try:
-        await callback_query.message.delete()
-    except Exception:
-        pass
-    await callback_query.answer()
+    elif state in (WAITING_ADD_ADMIN, WAITING_RM_ADMIN):
+        if user_id != Config.USER_ID:
+            _clear_state(user_id)
+            return
+        tokens = (message.text or "").strip().split()
+        changed = 0
+        for token in tokens:
+            if token.isdigit():
+                ok = (
+                    await Seishiro.add_admin(int(token))
+                    if state == WAITING_ADD_ADMIN
+                    else await Seishiro.remove_admin(int(token))
+                )
+                if ok:
+                    changed += 1
+        _clear_state(user_id)
+        verb = "ᴀᴅᴅᴇᴅ" if state == WAITING_ADD_ADMIN else "ʀᴇᴍᴏᴠᴇᴅ"
+        note = f"✓ {verb} <code>{changed}</code> ᴀᴅᴍɪɴ(s).\n\n" if changed else ""
+        text = await _build_admins_text()
+        await send_anchor_menu(
+            client, user_id, message.chat.id, note + text,
+            kb_admins_panel(), user_msg_id=message.message_id, photo=_settings_photo(),
+        )
+        message.stop_propagation()
