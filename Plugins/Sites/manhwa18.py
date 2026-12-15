@@ -2,10 +2,13 @@ import html
 import json
 import logging
 import re
+from typing import List, Optional
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 from curl_cffi.requests import AsyncSession
+
+from Plugins.banner_gen import strip_wp_thumb_suffix
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +26,7 @@ class Manhwa18API:
             "Referer": f"{self.base_url}/",
             "Accept-Language": "en-US,en;q=0.9",
         }
-        self.session = None
+        self.session: Optional[AsyncSession] = None
 
     async def __aenter__(self):
         self.session = AsyncSession(
@@ -38,11 +41,25 @@ class Manhwa18API:
             await self.session.close()
             self.session = None
 
-    def _fix_url(self, url: str) -> str | None:
+    def _normalize_manga_id(self, manga_id: str) -> str:
+        raw = str(manga_id or "").strip().rstrip("/")
+        if raw.startswith("http"):
+            parts = [p for p in raw.split("/") if p]
+            if "manga" in parts:
+                idx = parts.index("manga")
+                if idx + 1 < len(parts):
+                    return parts[idx + 1]
+            return parts[-1] if parts else raw
+        if "/" in raw:
+            parts = [p for p in raw.split("/") if p]
+            return parts[0] if parts else raw
+        return raw
+
+    def _fix_url(self, url: Optional[str]) -> Optional[str]:
         if not url or not isinstance(url, str):
             return None
         url = url.strip()
-        if not url or url.startswith("data:"):
+        if not url or url.startswith("data:") or "blank.gif" in url.lower():
             return None
         if url.startswith("//"):
             return "https:" + url
@@ -60,12 +77,15 @@ class Manhwa18API:
         if not match:
             return "1"
 
-        num = float(match.group(1))
+        try:
+            num = float(match.group(1))
+        except ValueError:
+            return "1"
         if num >= 10000:
             return "1"
         return str(int(num)) if num.is_integer() else str(num)
 
-    async def _get_inertia_props(self, url: str) -> dict | None:
+    async def _get_inertia_props(self, url: str) -> Optional[dict]:
         if self.session is None:
             self.session = AsyncSession(
                 impersonate=IMPERSONATE,
@@ -88,18 +108,21 @@ class Manhwa18API:
             logger.error(f"Manhwa18 fetch error ({url}): {e}")
             return None
 
-    async def search_manga(self, query: str, limit: int = 10) -> list:
+    async def search_manga(self, query: str, limit: int = 10) -> List[dict]:
         # Search URL not yet verified; kept empty to avoid guessing.
         return []
 
-    async def get_manga_info(self, manga_id: str) -> dict | None:
-        props = await self._get_inertia_props(f"{self.base_url}/manga/{manga_id}")
+    async def get_manga_info(self, manga_id: str) -> Optional[dict]:
+        slug = self._normalize_manga_id(manga_id)
+        url = f"{self.base_url}/manga/{slug}"
+        props = await self._get_inertia_props(url)
         if not props:
             return None
 
         manga = props.get("manga") or {}
-        title = manga.get("name") or manga_id.replace("-", " ").title()
-        cover_url = self._fix_url(manga.get("cover_url") or manga.get("thumb_url")) or ""
+        title = manga.get("name") or slug.replace("-", " ").title()
+        cover_raw = self._fix_url(manga.get("cover_url") or manga.get("thumb_url")) or ""
+        cover_url = strip_wp_thumb_suffix(cover_raw)
 
         raw_syn = (
             manga.get("pilot")
@@ -133,10 +156,15 @@ class Manhwa18API:
             status = "Ongoing"
 
         rating_raw = manga.get("rating_average")
-        rating = str(round(float(rating_raw), 1)) if rating_raw else None
+        rating = None
+        if rating_raw is not None and str(rating_raw).strip():
+            try:
+                rating = str(round(float(rating_raw), 1))
+            except (TypeError, ValueError):
+                rating = None
 
         return {
-            "id": manga_id,
+            "id": slug,
             "title": title,
             "cover_url": cover_url,
             "status": status,
@@ -144,32 +172,51 @@ class Manhwa18API:
             "description": description,
             "type": "Manhwa",
             "rating": rating,
+            "url": url,
         }
 
-    async def get_manga_chapters(self, manga_id: str) -> list:
-        props = await self._get_inertia_props(f"{self.base_url}/manga/{manga_id}")
+    async def get_manga_chapters(self, manga_id: str) -> List[dict]:
+        slug = self._normalize_manga_id(manga_id)
+        props = await self._get_inertia_props(f"{self.base_url}/manga/{slug}")
         if not props:
             return []
 
-        chapters = []
+        chapters: List[dict] = []
+        seen_ids: set[str] = set()
+
         for ch in props.get("chapters") or []:
-            ch_slug = ch.get("slug") or ""
+            ch_slug = (ch.get("slug") or "").strip()
             if not ch_slug:
                 continue
+            ch_id = f"{slug}/{ch_slug}"
+            if ch_id in seen_ids:
+                continue
+            seen_ids.add(ch_id)
+
             ch_name = ch.get("name") or ""
             ch_num = self._extract_chapter_num(ch_name, ch_slug)
-            ch_url = f"{self.base_url}/manga/{manga_id}/{ch_slug}"
+            ch_url = f"{self.base_url}/manga/{slug}/{ch_slug}"
 
-            chapters.append({
-                "id": f"{manga_id}/{ch_slug}",
-                "chapter": ch_num,
-                "title": ch_name or f"Chapter {ch_num}",
-                "url": ch_url,
-            })
+            chapters.append(
+                {
+                    "id": ch_id,
+                    "chapter": ch_num,
+                    "title": ch_name or f"Chapter {ch_num}",
+                    "url": ch_url,
+                }
+            )
 
         return chapters
 
-    async def get_chapter_images(self, chapter_ref: str) -> list:
+    async def get_chapter_info(self, chapter_ref: str) -> dict:
+        ch_num = self._extract_chapter_num("", chapter_ref)
+        return {
+            "manga_title": "Manhwa",
+            "chapter": ch_num,
+            "title": f"Chapter {ch_num}",
+        }
+
+    async def get_chapter_images(self, chapter_ref: str) -> List[str]:
         url = (
             chapter_ref
             if chapter_ref.startswith("http")
@@ -179,7 +226,7 @@ class Manhwa18API:
         if not ch_props:
             return []
 
-        pages = []
+        pages: List[str] = []
         raw_images = ch_props.get("chapterImages") or []
         if isinstance(raw_images, list):
             for img in raw_images:
@@ -203,7 +250,10 @@ class Manhwa18API:
             soup = BeautifulSoup(ch_props["chapterContent"], "html.parser")
             for img in soup.find_all("img"):
                 clean = self._fix_url(
-                    img.get("data-src") or img.get("data-original") or img.get("src")
+                    img.get("data-lazy-src")
+                    or img.get("data-src")
+                    or img.get("data-original")
+                    or img.get("src")
                 )
                 if clean:
                     pages.append(clean)
