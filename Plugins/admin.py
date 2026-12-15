@@ -1,3 +1,8 @@
+# CantarellaBots
+# Don't Remove Credit
+# Telegram Channel @CantarellaBots
+# Support group @rexbotschat
+
 import logging
 import asyncio
 import os
@@ -154,6 +159,72 @@ async def get_users_list(client, message):
 
     except Exception as e:
         logger.error(f"Error in /users command: {e}")
+        await message.reply(f"❌ Runtime Error: {str(e)}")
+
+
+# ==========================================
+# ◈ ONE-TIME /sync_users RECOVERY (ADMIN ONLY)
+# ==========================================
+@Client.on_message(filters.command("sync_users") & filters.private & admin)
+async def sync_users_handler(client, message):
+    try:
+        status = await message.reply(
+            "<blockquote>◈ <i>Scanning MongoDB collections for unrecorded user IDs...</i></blockquote>",
+            parse_mode=enums.ParseMode.HTML
+        )
+
+        discovered_ids = set()
+
+        # 1. Request Force-Sub channel arrays
+        async for doc in Seishiro.rqst_fsub_Channel_data.find({}, {"user_ids": 1}):
+            for uid in doc.get("user_ids", []) or []:
+                if isinstance(uid, int) and uid > 0:
+                    discovered_ids.add(uid)
+
+        # 2. Collections where integer _id represents a Telegram user ID
+        id_collections = [
+            Seishiro.admins_data,
+            Seishiro.ban_data,
+            Seishiro.channel_data,
+            Seishiro.rename_format,
+            Seishiro.thumb_data,
+            Seishiro.caption_format,
+            Seishiro.database["watermark_config"],
+        ]
+        for col in id_collections:
+            async for doc in col.find({}, {"_id": 1}):
+                uid = doc.get("_id")
+                if isinstance(uid, int) and uid > 0:
+                    discovered_ids.add(uid)
+
+        if Config.USER_ID and int(Config.USER_ID) > 0:
+            discovered_ids.add(int(Config.USER_ID))
+
+        existing_ids = set(await Seishiro.get_all_users())
+        missing_ids = sorted(discovered_ids - existing_ids)
+
+        imported = 0
+        for uid in missing_ids:
+            user_doc = Seishiro.new_user(uid)
+            user_doc.pop("_id", None)
+            res = await Seishiro.user_data.update_one(
+                {"_id": uid},
+                {"$setOnInsert": user_doc},
+                upsert=True
+            )
+            if res.upserted_id is not None:
+                imported += 1
+
+        new_total = await Seishiro.total_users_count()
+        await status.edit_text(
+            f"<b>✅ User Sync Complete</b>\n\n"
+            f"• <b>Scanned IDs found:</b> <code>{len(discovered_ids)}</code>\n"
+            f"• <b>Newly imported:</b> <code>{imported}</code>\n"
+            f"• <b>Total Users in DB:</b> <code>{new_total}</code>",
+            parse_mode=enums.ParseMode.HTML
+        )
+    except Exception as e:
+        logger.error(f"Error in /sync_users command: {e}")
         await message.reply(f"❌ Runtime Error: {str(e)}")
 
 

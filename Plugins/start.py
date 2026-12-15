@@ -16,6 +16,33 @@ from Plugins.helper import edit_msg_with_pic
 logger = logging.getLogger(__name__)
 logger.info("PLUGIN LOAD: start.py loaded successfully")
 
+# In-memory cache to avoid redundant MongoDB writes on every message/click
+_SEEN_USERS = set()
+
+
+async def _track_user_bg(client, update):
+    try:
+        u = getattr(update, "from_user", None)
+        if not u or getattr(u, "is_bot", False):
+            return
+        uid = int(u.id)
+        if uid in _SEEN_USERS:
+            return
+        _SEEN_USERS.add(uid)
+        await Seishiro.add_user(client, update)
+    except Exception as e:
+        logger.debug(f"Global user track error: {e}")
+
+
+@Client.on_message(filters.private, group=-1)
+async def global_message_user_tracker(client, message):
+    asyncio.create_task(_track_user_bg(client, message))
+
+
+@Client.on_callback_query(group=-1)
+async def global_callback_user_tracker(client, callback_query):
+    asyncio.create_task(_track_user_bg(client, callback_query))
+
 
 # ==========================================
 # ◈ DEFAULT TEXT BLOCKS (imported by main_settings.py)
@@ -53,7 +80,8 @@ def _default_help_text():
         "• <code>/rescrape &lt;url&gt; 1-37</code> — Re-scrape specific range\n"
         "• <code>/stop</code> or <code>/flush</code> — Stop active scrape & clear queue\n"
         "• <code>/status</code> — Live worker & queue status\n"
-        "• <code>/users</code> — Live database user breakdown</blockquote>"
+        "• <code>/users</code> — Live database user breakdown\n"
+        "• <code>/sync_users</code> — Recover old user IDs from DB collections</blockquote>"
     )
 
 
