@@ -1,54 +1,74 @@
+# Powered by @PROAXBI
+# Don't Remove Credit
+# Telegram Channel @PROAXBI
+
 import logging
-from pyrogram.types import BotCommand, BotCommandScopeDefault, BotCommandScopeChat
+from typing import Iterable, Optional
+
+from pyrogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
 
 logger = logging.getLogger(__name__)
 
-# Shown to every user who opens the bot ("/" menu)
+# Minimal default scope (bot is strictly admin-only)
 PUBLIC_COMMANDS = [
-    BotCommand("start", "🏠 open main menu"),
-    BotCommand("search", "🔍 search & download manga"),
-    BotCommand("help", "❔ commands & usage guide"),
+    BotCommand("start", "Open Rei Auto-Posting Engine"),
 ]
 
-# Shown ONLY to the owner + admins (all verified working commands)
-ADMIN_COMMANDS = PUBLIC_COMMANDS + [
-    BotCommand("rescrape", "🔄 re-scrape from ch 1 (or range)"),
-    BotCommand("stop", "🛑 stop active scrape & flush queue"),
-    BotCommand("status", "📊 live worker & queue status"),
-    BotCommand("users", "👥 live user breakdown & stats"),
-    BotCommand("broadcast", "📢 broadcast message to all users"),
-    BotCommand("add_admin", "➕ add a new bot admin"),
-    BotCommand("deladmin", "➖ remove a bot admin"),
-    BotCommand("admins", "👮 list current admins"),
-    BotCommand("set_watermark", "💧 set pdf watermark"),
-    BotCommand("view_watermark", "👁 view current watermark"),
-    BotCommand("rem_watermark", "🗑 remove pdf watermark"),
-    BotCommand("fsub_mode", "🔐 toggle force-sub mode"),
-    BotCommand("add_fsub_chnl", "➕ add force-sub channel"),
-    BotCommand("rem_fsub_chnl", "➖ remove force-sub channel"),
-    BotCommand("fsub_chnls", "📋 list force-sub channels"),
+# Core-only autopilot controls scoped strictly to Owner + Admins
+ADMIN_COMMANDS = [
+    BotCommand("start", "Open Rei Auto-Posting Panel"),
+    BotCommand("add", "Bulk add manhwa URLs to queue"),
+    BotCommand("queue", "View or clear 30-day post queue"),
+    BotCommand("settime", "Set 12-hour AM/PM IST post slots"),
+    BotCommand("pause", "Pause IST autopilot scheduler"),
+    BotCommand("resume", "Resume IST autopilot scheduler"),
+    BotCommand("status", "Live worker, queue & ongoing status"),
+    BotCommand("rescrape", "Force re-scrape from Ch 1 or range"),
+    BotCommand("stop", "Stop active scrape & flush queue"),
+    BotCommand("users", "View database user stats"),
+    BotCommand("broadcast", "Broadcast message to users"),
 ]
 
 
-async def setup_bot_commands(app, owner_id=None, admin_ids=None):
+async def setup_bot_commands(
+    app,
+    owner_id: Optional[int] = None,
+    admin_ids: Optional[Iterable[int]] = None,
+) -> tuple[bool, int]:
     """
-    Registers the Telegram '/' command menu.
-    Idempotent and safe to call on every startup.
+    Clears stale Telegram '/' commands and registers the clean autopilot menu
+    for default and admin scopes. Safe and idempotent on every startup.
     """
+    default_ok = False
     try:
-        await app.set_bot_commands(PUBLIC_COMMANDS, scope=BotCommandScopeDefault())
-        logger.info(f"Command menu: set {len(PUBLIC_COMMANDS)} public commands (default scope)")
-    except Exception as e:
-        logger.error(f"Command menu: failed to set public commands: {e}")
-
-    targets = set(admin_ids or [])
-    if owner_id:
-        targets.add(owner_id)
-
-    for uid in targets:
         try:
-            await app.set_bot_commands(ADMIN_COMMANDS, scope=BotCommandScopeChat(chat_id=uid))
+            await app.delete_bot_commands(scope=BotCommandScopeDefault())
+        except Exception:
+            pass
+        await app.set_bot_commands(PUBLIC_COMMANDS, scope=BotCommandScopeDefault())
+        default_ok = True
+        logger.info(f"Command menu: set {len(PUBLIC_COMMANDS)} default command(s)")
+    except Exception as e:
+        logger.error(f"Command menu: failed to set default commands: {e}")
+
+    targets = {int(uid) for uid in (admin_ids or []) if uid}
+    if owner_id:
+        targets.add(int(owner_id))
+
+    synced_admins = 0
+    for uid in targets:
+        scope = BotCommandScopeChat(chat_id=uid)
+        try:
+            try:
+                await app.delete_bot_commands(scope=scope)
+            except Exception:
+                pass
+            await app.set_bot_commands(ADMIN_COMMANDS, scope=scope)
+            synced_admins += 1
         except Exception as e:
             logger.warning(f"Command menu: could not set admin commands for {uid}: {e}")
 
-    logger.info(f"Command menu: set {len(ADMIN_COMMANDS)} admin commands for {len(targets)} admin(s)")
+    logger.info(
+        f"Command menu: set {len(ADMIN_COMMANDS)} admin commands for {synced_admins}/{len(targets)} admin(s)"
+    )
+    return default_ok, synced_admins
