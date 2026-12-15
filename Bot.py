@@ -614,12 +614,18 @@ class MangaDexBot:
                 return False
 
             # Sync batch to shared MongoDB `recent_batches` for FlixChanBot
-            encoded_id = encode_payload(manga_id)
-            start_param = f"manga_{encoded_id}"
+            import base64
+            import uuid
+
+            raw_batch_id = str(uuid.uuid4())[:8]
+            start_param = base64.urlsafe_b64encode(
+                f"cbatch2-{raw_batch_id}".encode("utf-8")
+            ).decode("ascii").rstrip("=")
+
             target_dump = self.dump_channel_id or self.upload_channel_id
             if target_dump and dumped_msg_ids:
                 await self.db_master.save_filestore_batch(
-                    batch_id=start_param,
+                    batch_id=raw_batch_id,
                     channel_id=target_dump,
                     message_ids=dumped_msg_ids,
                     title=title,
@@ -958,22 +964,90 @@ class MangaDexBot:
                 final_photo = item["banner_file_id"]
 
             if self.upload_channel_id:
-                if final_photo:
-                    await self.telegram.app.send_photo(
-                        chat_id=self.upload_channel_id,
-                        photo=final_photo,
-                        caption=caption,
-                        reply_markup=keyboard,
-                        parse_mode=enums.ParseMode.HTML,
-                    )
+                import json
+                import aiohttp
+
+                if self.Config.REDIRECT_BASE_URL:
+                    read_url = f"{self.Config.REDIRECT_BASE_URL.rstrip('/')}/{start_param}"
                 else:
-                    await self.telegram.app.send_message(
-                        chat_id=self.upload_channel_id,
-                        text=caption,
-                        reply_markup=keyboard,
-                        parse_mode=enums.ParseMode.HTML,
-                        disable_web_page_preview=True,
-                    )
+                    read_url = f"https://t.me/{self.Config.FILESTORE_BOT_USERNAME}?start={start_param}"
+
+                reply_markup_json = json.dumps({
+                    "inline_keyboard": [[{
+                        "text": "𝙍𝙀𝘼𝘿 𝙉𝙊𝙒 ‼️",
+                        "url": read_url,
+                        "style": "primary",
+                    }]]
+                })
+
+                bot_api_base = f"https://api.telegram.org/bot{self.Config.BOT_TOKEN}"
+                sent_via_api = False
+
+                try:
+                    async with aiohttp.ClientSession() as session:
+                        if final_photo:
+                            form = aiohttp.FormData()
+                            form.add_field("chat_id", str(self.upload_channel_id))
+                            form.add_field("caption", caption)
+                            form.add_field("parse_mode", "HTML")
+                            form.add_field("reply_markup", reply_markup_json)
+
+                            if hasattr(final_photo, "getvalue"):
+                                form.add_field(
+                                    "photo",
+                                    final_photo.getvalue(),
+                                    filename="banner.jpg",
+                                    content_type="image/jpeg",
+                                )
+                            elif isinstance(final_photo, str) and os.path.exists(final_photo):
+                                with open(final_photo, "rb") as f_img:
+                                    form.add_field(
+                                        "photo",
+                                        f_img.read(),
+                                        filename="banner.jpg",
+                                        content_type="image/jpeg",
+                                    )
+                            else:
+                                form.add_field("photo", str(final_photo))
+
+                            async with session.post(f"{bot_api_base}/sendPhoto", data=form) as resp:
+                                res_json = await resp.json()
+                                sent_via_api = bool(res_json.get("ok"))
+                                if not sent_via_api:
+                                    logger.warning(f"Bot API sendPhoto failed: {res_json}")
+                        else:
+                            payload = {
+                                "chat_id": self.upload_channel_id,
+                                "text": caption,
+                                "parse_mode": "HTML",
+                                "disable_web_page_preview": True,
+                                "reply_markup": reply_markup_json,
+                            }
+                            async with session.post(f"{bot_api_base}/sendMessage", data=payload) as resp:
+                                res_json = await resp.json()
+                                sent_via_api = bool(res_json.get("ok"))
+                except Exception as api_err:
+                    logger.warning(f"Bot API styled post fallback triggered: {api_err}")
+
+                if not sent_via_api:
+                    if final_photo:
+                        if hasattr(final_photo, "seek"):
+                            final_photo.seek(0)
+                        await self.telegram.app.send_photo(
+                            chat_id=self.upload_channel_id,
+                            photo=final_photo,
+                            caption=caption,
+                            reply_markup=keyboard,
+                            parse_mode=enums.ParseMode.HTML,
+                        )
+                    else:
+                        await self.telegram.app.send_message(
+                            chat_id=self.upload_channel_id,
+                            text=caption,
+                            reply_markup=keyboard,
+                            parse_mode=enums.ParseMode.HTML,
+                            disable_web_page_preview=True,
+                        )
                 logger.info(f"◈ Published {title} to Main Channel at {format_ist_12h()} IST")
 
             await self.db_master.remove_from_queue(doc_id)
