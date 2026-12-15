@@ -286,7 +286,7 @@ async def cmd_start(client: Client, message: Message):
         chat_id=message.chat.id,
         text=text,
         reply_markup=kb_home(),
-        user_msg_id=message.message_id,
+        user_msg_id=message.id,
         photo=_start_photo(),
     )
 
@@ -297,7 +297,7 @@ async def cmd_add(client: Client, message: Message):
     raw = message.text.split(None, 1)[1].strip() if len(message.command) > 1 else ""
 
     if raw:
-        await _process_bulk_urls(client, user_id, message.chat.id, raw, message.message_id)
+        await _process_bulk_urls(client, user_id, message.chat.id, raw, message.id)
         return
 
     user_states[user_id] = WAITING_BULK_URLS
@@ -307,7 +307,7 @@ async def cmd_add(client: Client, message: Message):
         chat_id=message.chat.id,
         text=Config.MESSAGES["ADD_URLS_PROMPT"],
         reply_markup=kb_cancel("rei:home"),
-        user_msg_id=message.message_id,
+        user_msg_id=message.id,
         photo=_start_photo(),
     )
 
@@ -322,7 +322,7 @@ async def cmd_queue(client: Client, message: Message):
         chat_id=message.chat.id,
         text=text,
         reply_markup=kb_queue_panel(has_items),
-        user_msg_id=message.message_id,
+        user_msg_id=message.id,
         photo=_start_photo(),
     )
 
@@ -333,7 +333,7 @@ async def cmd_settime(client: Client, message: Message):
     raw = message.text.split(None, 1)[1].strip() if len(message.command) > 1 else ""
 
     if raw:
-        await _process_ist_times(client, user_id, message.chat.id, raw, message.message_id)
+        await _process_ist_times(client, user_id, message.chat.id, raw, message.id)
         return
 
     user_states[user_id] = WAITING_IST_TIMES
@@ -343,7 +343,7 @@ async def cmd_settime(client: Client, message: Message):
         chat_id=message.chat.id,
         text=Config.MESSAGES["SETTIME_PROMPT"],
         reply_markup=kb_cancel("rei:schedule"),
-        user_msg_id=message.message_id,
+        user_msg_id=message.id,
         photo=_start_photo(),
     )
 
@@ -358,7 +358,7 @@ async def cmd_pause(client: Client, message: Message):
         chat_id=message.chat.id,
         text="✕ sᴄʜᴇᴅᴜʟᴇʀ ᴘᴀᴜsᴇᴅ.\n\n" + text,
         reply_markup=kb_schedule_panel(paused),
-        user_msg_id=message.message_id,
+        user_msg_id=message.id,
         photo=_start_photo(),
     )
 
@@ -373,7 +373,7 @@ async def cmd_resume(client: Client, message: Message):
         chat_id=message.chat.id,
         text="✓ sᴄʜᴇᴅᴜʟᴇʀ ʀᴇsᴜᴍᴇᴅ.\n\n" + text,
         reply_markup=kb_schedule_panel(paused),
-        user_msg_id=message.message_id,
+        user_msg_id=message.id,
         photo=_start_photo(),
     )
 
@@ -388,7 +388,7 @@ async def cmd_status(client: Client, message: Message):
         chat_id=message.chat.id,
         text=text,
         reply_markup=kb_status_panel(),
-        user_msg_id=message.message_id,
+        user_msg_id=message.id,
         photo=_start_photo(),
     )
 
@@ -645,11 +645,11 @@ async def rei_state_input_handler(client: Client, message: Message):
         return
 
     if state == WAITING_BULK_URLS:
-        await _process_bulk_urls(client, user_id, message.chat.id, message.text or "", message.message_id)
+        await _process_bulk_urls(client, user_id, message.chat.id, message.text or "", message.id)
         message.stop_propagation()
 
     elif state == WAITING_IST_TIMES:
-        await _process_ist_times(client, user_id, message.chat.id, message.text or "", message.message_id)
+        await _process_ist_times(client, user_id, message.chat.id, message.text or "", message.id)
         message.stop_propagation()
 
     elif state == WAITING_POOL_PHOTOS:
@@ -665,7 +665,7 @@ async def rei_state_input_handler(client: Client, message: Message):
         elif message.text and message.text.strip().startswith(("http://", "https://")):
             new_val = message.text.strip()
 
-        spawn_bg_task(safe_delete_message(client, message.chat.id, message.message_id))
+        spawn_bg_task(safe_delete_message(client, message.chat.id, message.id))
         if not new_val:
             return
 
@@ -706,6 +706,6 @@ async def rei_state_input_handler(client: Client, message: Message):
         text = await _build_admins_text()
         await send_anchor_menu(
             client, user_id, message.chat.id, note + text,
-            kb_admins_panel(), user_msg_id=message.message_id, photo=_settings_photo(),
+            kb_admins_panel(), user_msg_id=message.id, photo=_settings_photo(),
         )
         message.stop_propagation()
