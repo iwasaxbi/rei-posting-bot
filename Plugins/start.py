@@ -19,6 +19,13 @@ logger.info("PLUGIN LOAD: start.py loaded successfully")
 # In-memory cache to avoid redundant MongoDB writes on every message/click
 _SEEN_USERS = set()
 
+PRIVATE_MODE_MSG = "<b>🔒 ᴘʀɪᴠᴀᴛᴇ ᴍᴏᴅᴇ — ᴏɴʟʏ ᴛʜᴇ ᴏᴡɴᴇʀ ᴄᴀɴ ᴜsᴇ ʙᴏᴛ ғᴇᴀᴛᴜʀᴇs.</b>"
+PRIVATE_MODE_ALERT = "🔒 Private Bot — Only the owner can use bot features."
+
+
+async def _is_admin_user(user_id: int) -> bool:
+    return (user_id == Config.USER_ID) or bool(await Seishiro.is_admin(user_id))
+
 
 async def _track_user_bg(client, update):
     try:
@@ -38,10 +45,40 @@ async def _track_user_bg(client, update):
 async def global_message_user_tracker(client, message):
     asyncio.create_task(_track_user_bg(client, message))
 
+    u = getattr(message, "from_user", None)
+    if not u or getattr(u, "is_bot", False):
+        return
+
+    if await _is_admin_user(u.id):
+        return
+
+    # Allow /start (menu preview) and channel deep-links (/start manga_... / /start dl_...)
+    text = (message.text or "").strip()
+    if text == "/start" or text.startswith("/start ") or text.startswith("/start@"):
+        return
+
+    await message.reply_text(PRIVATE_MODE_MSG, parse_mode=enums.ParseMode.HTML)
+    message.stop_propagation()
+
 
 @Client.on_callback_query(group=-1)
 async def global_callback_user_tracker(client, callback_query):
     asyncio.create_task(_track_user_bg(client, callback_query))
+
+    u = getattr(callback_query, "from_user", None)
+    if not u or getattr(u, "is_bot", False):
+        return
+
+    if await _is_admin_user(u.id):
+        return
+
+    # Keep subscriber deep-link utilities (FSub verify, share unlock, post-delete close) unlocked
+    data = callback_query.data or ""
+    if data.startswith("fv_") or data in ("confirm_share_unlock", "close_notice"):
+        return
+
+    await callback_query.answer(PRIVATE_MODE_ALERT, show_alert=True)
+    callback_query.stop_propagation()
 
 
 # ==========================================
@@ -100,10 +137,6 @@ def _default_lock_caption():
 # ==========================================
 # ◈ HELPERS & MENUS
 # ==========================================
-
-async def _is_admin_user(user_id: int) -> bool:
-    return (user_id == Config.USER_ID) or bool(await Seishiro.is_admin(user_id))
-
 
 async def _get_menu_photo(key: str):
     """Fetch custom photo from MongoDB, fallback to Config/Default."""
