@@ -47,28 +47,45 @@ class Master:
         )
 
     async def add_user(self, b, m):
-        u = m.from_user
-        if not await self.is_user_exist(u.id):
-            user = self.new_user(u.id, u.username)
-            try:
-                await self.user_data.insert_one(user)
-                logging.info(f"New user added: {u.id}")
-            except Exception as e:
-                logging.error(f"Error adding user {u.id}: {e}")
-        else:
-            logging.info(f"User {u.id} already exists")
+        u = getattr(m, "from_user", None)
+        if not u:
+            return
+        user_id = int(u.id)
+        username = u.username.lower() if u.username else None
+        user_doc = self.new_user(user_id, username)
+        user_doc.pop("_id", None)
+        try:
+            res = await self.user_data.update_one(
+                {"_id": user_id},
+                {
+                    "$setOnInsert": user_doc,
+                    "$set": {"username": username},
+                },
+                upsert=True
+            )
+            if res.upserted_id is not None:
+                logging.info(f"New user added: {user_id}")
+        except Exception as e:
+            logging.error(f"Error adding user {user_id}: {e}")
 
     async def is_user_exist(self, id):
         try:
-            user = await self.user_data.find_one({"_id": int(id)})
+            user = await self.user_data.find_one({"_id": int(id)}, {"_id": 1})
             return bool(user)
         except Exception:
             return False
 
     async def get_all_users(self):
-        cursor = self.user_data.find({})
+        cursor = self.user_data.find({}, {"_id": 1})
         users = await cursor.to_list(length=None)
-        return [user['_id'] for user in users]
+        valid_ids = []
+        for user in users:
+            uid = user.get("_id")
+            if isinstance(uid, int):
+                valid_ids.append(uid)
+            elif isinstance(uid, str) and uid.isdigit():
+                valid_ids.append(int(uid))
+        return valid_ids
 
     async def total_users_count(self):
         return await self.user_data.count_documents({})
@@ -141,7 +158,8 @@ class Master:
         try:
             await self.user_data.update_one(
                 {"_id": int(user_id)},
-                {"$set": {"is_unlocked": True}}
+                {"$set": {"is_unlocked": True}},
+                upsert=True
             )
             return True
         except Exception:

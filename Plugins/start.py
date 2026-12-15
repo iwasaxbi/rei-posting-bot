@@ -52,7 +52,8 @@ def _default_help_text():
         "• <code>/rescrape &lt;url&gt;</code> — Re-scrape all chapters from Ch 1\n"
         "• <code>/rescrape &lt;url&gt; 1-37</code> — Re-scrape specific range\n"
         "• <code>/stop</code> or <code>/flush</code> — Stop active scrape & clear queue\n"
-        "• <code>/status</code> — Live worker & queue status</blockquote>"
+        "• <code>/status</code> — Live worker & queue status\n"
+        "• <code>/users</code> — Live database user breakdown</blockquote>"
     )
 
 
@@ -198,6 +199,10 @@ async def _send_post_delete_notice(client, chat_id: int, payload: str):
 
 @Client.on_message(filters.command("help") & filters.private)
 async def help_command(client, message):
+    try:
+        await Seishiro.add_user(client, message)
+    except Exception as db_e:
+        logger.error(db_e)
     caption = await Seishiro.get_ui_text("ui_help", _default_help_text())
     buttons = InlineKeyboardMarkup([[InlineKeyboardButton("⌂ Home", callback_data="start_menu")]])
     await message.reply_text(caption, reply_markup=buttons, parse_mode=enums.ParseMode.HTML)
@@ -238,6 +243,12 @@ async def view_status_quick_cb(client, callback_query):
 @Client.on_message(filters.command("start"), group=1)
 async def start_msg(client, message):
     try:
+        # Always register user immediately before FSub, Share-Gate, or deep-link early returns
+        try:
+            await Seishiro.add_user(client, message)
+        except Exception as db_e:
+            logger.error(db_e)
+
         from Plugins.helper import check_fsub
         missing = await check_fsub(client, message.from_user.id)
         if missing:
@@ -442,11 +453,6 @@ async def start_msg(client, message):
         except Exception as db_e:
             logger.error(db_e)
 
-        try:
-            await Seishiro.add_user(client, message)
-        except Exception as db_e:
-            logger.error(db_e)
-
         is_admin = await _is_admin_user(message.from_user.id)
         caption = await _build_start_caption()
         START_PIC = await _get_menu_photo("start")
@@ -511,6 +517,7 @@ async def help_menu(client, callback_query):
 @Client.on_callback_query(filters.regex("^confirm_share_unlock$"))
 async def confirm_share_unlock_cb(client, callback_query):
     try:
+        await Seishiro.add_user(client, callback_query)
         await Seishiro.unlock_user(callback_query.from_user.id)
         await callback_query.answer("Unlocked! Enjoy the bot.", show_alert=True)
 

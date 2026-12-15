@@ -1,14 +1,16 @@
-# CantarellaBots
-# Don't Remove Credit
-# Telegram Channel @CantarellaBots
-# Support group @rexbotschat
-
 import logging
 import asyncio
 import os
 from pyrogram import Client, filters, enums
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton
-from pyrogram.errors import FloodWait, UserIsBlocked, InputUserDeactivated
+from pyrogram.errors import (
+    FloodWait,
+    UserIsBlocked,
+    InputUserDeactivated,
+    PeerIdInvalid,
+    UserIdInvalid,
+    ChatIdInvalid,
+)
 
 from config import Config
 from database.database import Seishiro
@@ -23,7 +25,7 @@ async def add_admin_handler(client, message):
         logger.info(f"Add admin command from {message.from_user.id}")
         if len(message.command) != 2:
             return await message.reply("<b>Usage: /add_admin <user_id></b>", parse_mode=enums.ParseMode.HTML)
-        
+
         user_id = int(message.command[1])
         await Seishiro.add_admin(user_id)
         await message.reply(f"<b>✅ User {user_id} added as admin</b>", parse_mode=enums.ParseMode.HTML)
@@ -41,11 +43,11 @@ async def del_admin_handler(client, message):
         logger.info(f"Del admin command from {message.from_user.id}")
         if len(message.command) != 2:
             return await message.reply("<b>Usage: /deladmin <user_id></b>", parse_mode=enums.ParseMode.HTML)
-        
+
         user_id = int(message.command[1])
         if user_id == Config.USER_ID:
             return await message.reply("<b>❌ Cannot remove server owner</b>", parse_mode=enums.ParseMode.HTML)
-            
+
         await Seishiro.remove_admin(user_id)
         await message.reply(f"<b>✅ User {user_id} removed from admins</b>", parse_mode=enums.ParseMode.HTML)
         logger.info(f"User {user_id} removed from admins by {message.from_user.id}")
@@ -71,44 +73,85 @@ async def view_admins_handler(client, message):
 
 
 # ==========================================
-# ◈ NEW /users COMMAND (ADMIN ONLY)
+# ◈ LIVE /users STATUS CHECK (ADMIN ONLY)
 # ==========================================
 @Client.on_message(filters.command("users") & filters.private & admin)
 async def get_users_list(client, message):
     try:
-        status = await message.reply("<blockquote>◈ <i>Fetching user data from database...</i> ❞</blockquote>", parse_mode=enums.ParseMode.HTML)
-        
-        total_users = await Seishiro.total_users_count()
-        all_users = await Seishiro.get_all_users()
-        
-        if total_users == 0:
-            await status.edit_text("<blockquote>◈ <i>Database is currently empty.</i> ❞</blockquote>", parse_mode=enums.ParseMode.HTML)
-            return
-        
-        # Create a text file with all user IDs to prevent Telegram message length crash
-        filename = "users_list.txt"
-        with open(filename, "w") as f:
-            f.write(f"◈ Total Registered Users: {total_users}\n")
-            f.write("="*30 + "\n\n")
-            for uid in all_users:
-                f.write(f"{uid}\n")
-        
-        caption = (
-            f"╭─〔 <b>Database Statistics</b> 〕─╮\n"
-            f"╰───────────────╯\n\n"
-            f"<blockquote>◈ <i>Total Registered Users:</i> <b>{total_users}</b> ❞</blockquote>\n"
-            f"<blockquote>➤ <i>Full user ID list is attached below as a document.</i></blockquote>"
-        )
-        
-        await message.reply_document(
-            document=filename,
-            caption=caption,
+        status = await message.reply(
+            "<blockquote>◈ <i>Checking live user status...</i></blockquote>",
             parse_mode=enums.ParseMode.HTML
         )
-        
-        await status.delete()
-        os.remove(filename) # Clean up the file from server after sending
-        
+
+        raw_users = await Seishiro.get_all_users()
+        user_ids = []
+        for uid in raw_users or []:
+            try:
+                user_ids.append(int(uid))
+            except (TypeError, ValueError):
+                continue
+
+        total = len(user_ids)
+        if total == 0:
+            await status.edit_text(
+                "0 Users in database\n\n"
+                "✅ Active: 0\n"
+                "🚫 Blocked/Deleted: 0\n"
+                "👻 Never started bot: 0"
+            )
+            return
+
+        sem = asyncio.Semaphore(10)
+
+        async def probe_user(uid: int) -> str:
+            async with sem:
+                for attempt in range(2):
+                    try:
+                        await client.send_chat_action(uid, enums.ChatAction.TYPING)
+                        return "active"
+                    except FloodWait as e:
+                        await asyncio.sleep(int(getattr(e, "value", 3)) + 1)
+                        if attempt == 1:
+                            return "active"
+                    except (UserIsBlocked, InputUserDeactivated):
+                        return "blocked"
+                    except (PeerIdInvalid, UserIdInvalid, ChatIdInvalid):
+                        return "never_started"
+                    except Exception as err:
+                        err_text = str(err).upper()
+                        if "BLOCKED" in err_text or "DEACTIVATED" in err_text:
+                            return "blocked"
+                        if "PEER_ID_INVALID" in err_text or "INITIATE" in err_text:
+                            return "never_started"
+                        return "never_started"
+                return "never_started"
+
+        active = 0
+        blocked = 0
+        never_started = 0
+
+        batch_size = 50
+        for i in range(0, total, batch_size):
+            batch = user_ids[i:i + batch_size]
+            results = await asyncio.gather(*(probe_user(uid) for uid in batch))
+            for res in results:
+                if res == "active":
+                    active += 1
+                elif res == "blocked":
+                    blocked += 1
+                else:
+                    never_started += 1
+
+            if i + batch_size < total:
+                await asyncio.sleep(0.3)
+
+        await status.edit_text(
+            f"{total} Users in database\n\n"
+            f"✅ Active: {active}\n"
+            f"🚫 Blocked/Deleted: {blocked}\n"
+            f"👻 Never started bot: {never_started}"
+        )
+
     except Exception as e:
         logger.error(f"Error in /users command: {e}")
         await message.reply(f"❌ Runtime Error: {str(e)}")
@@ -132,7 +175,7 @@ async def set_watermark_msg(client: Client, message: Message):
                 parse_mode=enums.ParseMode.MARKDOWN
             )
             return
-        
+
         args = message.text.split()
         args.pop(0)
 
@@ -141,19 +184,19 @@ async def set_watermark_msg(client: Client, message: Message):
         opacity = 128
         font_size = 20
         valid_positions = ["top-left", "top-right", "bottom-left", "bottom-right", "center"]
-        
+
         if len(args) > 1 and args[-1].isdigit():
             val = int(args[-1])
             if 10 <= val <= 100:
                 font_size = val
                 args.pop()
-        
+
         if len(args) > 1 and args[-1].isdigit():
             val = int(args[-1])
             if 0 <= val <= 255:
                 opacity = val
                 args.pop()
-        
+
         if len(args) > 1 and args[-1].startswith("#") and len(args[-1]) == 7:
             color = args[-1]
             args.pop()
@@ -164,9 +207,9 @@ async def set_watermark_msg(client: Client, message: Message):
 
         text = " ".join(args)
         if not text:
-             await message.reply_text("❌ Watermark text is missing.")
-             return
-        
+            await message.reply_text("❌ Watermark text is missing.")
+            return
+
         success = await Seishiro.set_watermark(text, position, color, opacity, font_size)
         if success:
             await message.reply_text(
@@ -181,7 +224,7 @@ async def set_watermark_msg(client: Client, message: Message):
             )
         else:
             await message.reply_text("❌ Failed to commit config to database.")
-            
+
     except Exception as e:
         logger.error(f"Error in set_watermark: {e}", exc_info=True)
         await message.reply_text(f"❌ Error: {str(e)}")
@@ -225,14 +268,14 @@ async def broadcast_handler(client: Client, m: Message):
     try:
         if not m.reply_to_message and len(m.command) < 2:
             return await m.reply("Reply to a message or provide text.\nUsage: `/broadcast <context>`")
-            
+
         all_users = await Seishiro.get_all_users()
         total = len(all_users)
         successful = 0
         unsuccessful = 0
-        
+
         status = await m.reply(f"🚀 Initializing parallel broadcast processing for {total} targets...")
-        
+
         for idx, user_id in enumerate(all_users, 1):
             try:
                 if m.reply_to_message:
@@ -243,25 +286,28 @@ async def broadcast_handler(client: Client, m: Message):
                 successful += 1
             except FloodWait as e:
                 await asyncio.sleep(e.value + 1)
-                # Retry strategy
                 try:
-                    if m.reply_to_message: await m.reply_to_message.copy(chat_id=user_id)
-                    else: await client.send_message(user_id, m.text.split(None, 1)[1])
+                    if m.reply_to_message:
+                        await m.reply_to_message.copy(chat_id=user_id)
+                    else:
+                        await client.send_message(user_id, m.text.split(None, 1)[1])
                     successful += 1
-                except Exception: unsuccessful += 1
+                except Exception:
+                    unsuccessful += 1
             except (UserIsBlocked, InputUserDeactivated):
                 unsuccessful += 1
             except Exception:
                 unsuccessful += 1
-            
-            # Anti-flood delay propagation
+
             if idx % 10 == 0:
                 await asyncio.sleep(0.5)
-                
+
             if idx % 25 == 0:
-                try: await status.edit(f"🚀 Distributing payload: {idx}/{total} processed...")
-                except Exception: pass
-                
+                try:
+                    await status.edit(f"🚀 Distributing payload: {idx}/{total} processed...")
+                except Exception:
+                    pass
+
         await status.edit(
             f"✅ **Broadcast Task Completed**\n\n"
             f"👥 **Total Targets:** `{total}`\n"
@@ -278,8 +324,10 @@ async def fsub_mode(client: Client, message: Message):
     try:
         channels = await Seishiro.get_fsub_channels()
     except Exception:
-        try: channels = await Seishiro.show_channels()
-        except Exception: channels = []
+        try:
+            channels = await Seishiro.show_channels()
+        except Exception:
+            channels = []
 
     buttons = []
     for cid in channels:
@@ -290,55 +338,60 @@ async def fsub_mode(client: Client, message: Message):
             buttons.append([InlineKeyboardButton(f"{status} {chat.title}", callback_data=f"rfs_ch_{cid}")])
         except Exception:
             continue
-    
+
     if not buttons:
         buttons.append([InlineKeyboardButton("No Channels Configured", callback_data="no_channels")])
-        
+
     await message.reply_text(
         "Select an active endpoint to toggle force-subscription configuration:",
         reply_markup=InlineKeyboardMarkup(buttons + [[InlineKeyboardButton("Close Menu", callback_data="close_admin")]])
     )
+
 
 @Client.on_message(filters.command("add_fsub_chnl") & filters.private & admin)
 async def add_fsub(client: Client, message: Message):
     try:
         if len(message.command) != 2:
             return await message.reply("Usage: /add_fsub_chnl <channel_id>")
-        
+
         cid = int(message.command[1])
         try:
             chat = await client.get_chat(cid)
         except Exception:
             return await message.reply("❌ Bot needs permission parameters inside target channel.")
-            
+
         await Seishiro.add_fsub_channel(cid)
         await message.reply(f"✅ Route defined successfully for target: {chat.title}")
     except Exception as e:
         await message.reply(f"❌ Pipeline Hook Failure: {e}")
+
 
 @Client.on_message(filters.command("rem_fsub_chnl") & filters.private & admin)
 async def rem_fsub(client: Client, message: Message):
     try:
         if len(message.command) != 2:
             return await message.reply("Usage: /rem_fsub_chnl <channel_id>")
-            
+
         cid = int(message.command[1])
         await Seishiro.remove_fsub_channel(cid)
         await message.reply("✅ Channel dropped from mandatory tracking array.")
     except Exception as e:
         await message.reply(f"❌ Request execution failed: {e}")
 
+
 @Client.on_message(filters.command("fsub_chnls") & filters.private & admin)
 async def view_fsub(client: Client, message: Message):
     try:
         channels = await Seishiro.get_fsub_channels()
     except Exception:
-        try: channels = await Seishiro.show_channels()
-        except Exception: channels = []
+        try:
+            channels = await Seishiro.show_channels()
+        except Exception:
+            channels = []
 
     if not channels:
         return await message.reply("No target routing configured.")
-        
+
     text = "<b>📢 Force-Sub Active Targets:</b>\n"
     for cid in channels:
         try:
@@ -346,7 +399,7 @@ async def view_fsub(client: Client, message: Message):
             text += f"• {chat.title} (`{cid}`)\n"
         except Exception:
             text += f"• Inaccessible Entity (`{cid}`)\n"
-            
+
     await message.reply(text, parse_mode=enums.ParseMode.HTML)
 
 
@@ -400,11 +453,14 @@ async def fsub_settings_callback(client: Client, callback_query):
         )
 
     elif cb_data == "fsub_back":
-        try: channels = await Seishiro.get_fsub_channels()
+        try:
+            channels = await Seishiro.get_fsub_channels()
         except Exception:
-            try: channels = await Seishiro.show_channels()
-            except Exception: channels = []
-            
+            try:
+                channels = await Seishiro.show_channels()
+            except Exception:
+                channels = []
+
         buttons = []
         for cid in channels:
             try:
