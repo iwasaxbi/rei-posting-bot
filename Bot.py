@@ -725,49 +725,317 @@ class MangaDexBot:
             await self.cleanup_downloads()
 
     # ==========================================
-    # ◈ ENGINE 1: 12-HOUR AM/PM IST MAIN CHANNEL SCHEDULER
+    # ◈ STAGE 1: INSTANT PDF DUMP WORKER
+    # ==========================================
+    async def prepare_queue_item(self, item: dict) -> bool:
+        """Scrapes and dumps all PDFs to Dump Channel immediately, then marks ready_to_post=True."""
+        if self.processing:
+            return False
+
+        self.processing = True
+        manga_link = item.get("manga_link", "")
+        doc_id = item.get("_id")
+
+        try:
+            force_rescrape = bool(item.get("force_rescrape", False))
+            ch_start = item.get("ch_start")
+            ch_end = item.get("ch_end")
+
+            logger.info(f"◈ Instant Dump Started: {manga_link}")
+            await self.resolve_dynamic_config()
+
+            source, manga_id = _detect_source_and_id(manga_link)
+            if not manga_id:
+                await self._send_alert(
+                    f"<b>›› ✕ sᴄʀᴀᴘᴇʀ sᴋɪᴘᴘᴇᴅ (ɪɴᴠᴀʟɪᴅ ᴜʀʟ)</b>\n\n"
+                    f"<blockquote>▸ <code>{html.escape(manga_link)}</code></blockquote>"
+                )
+                await self.db_master.remove_from_queue(doc_id)
+                return False
+
+            await self.db_master.set_config("manga_source", source)
+            api_instance = self.get_api_instance(source)
+
+            if hasattr(api_instance, "__aenter__"):
+                async with api_instance as api:
+                    info = await api.get_manga_info(manga_id)
+                    chapters_list = await api.get_manga_chapters(manga_id)
+            else:
+                info = await api_instance.get_manga_info(manga_id)
+                chapters_list = await api_instance.get_manga_chapters(manga_id)
+
+            if self.abort_event.is_set():
+                return False
+
+            if not info:
+                await self._send_alert(
+                    f"<b>›› ✕ sᴄʀᴀᴘᴇʀ ꜰᴀɪʟᴇᴅ (404 / ɴᴏ ɪɴꜰᴏ)</b>\n\n"
+                    f"<blockquote>▸ sᴏᴜʀᴄᴇ : <code>{html.escape(source)}</code>\n"
+                    f"▸ ᴜʀʟ : <code>{html.escape(manga_link)}</code></blockquote>"
+                )
+                await self.db_master.remove_from_queue(doc_id)
+                return False
+
+            title = info.get("title", "Unknown Title")
+            raw_synopsis = (info.get("description") or "").strip()
+            raw_genres = info.get("genres", [])
+            genres = (
+                ", ".join(raw_genres)
+                if isinstance(raw_genres, list) and raw_genres
+                else (str(raw_genres) if raw_genres else "Manhwa")
+            )
+            status = info.get("status", "Ongoing") or "Ongoing"
+            manga_type = info.get("type", "Manhwa") or "Manhwa"
+            rating = info.get("rating")
+            cover_url = strip_wp_thumb_suffix(info.get("cover_url") or "")
+
+            dumped_msg_ids: List[int] = []
+            last_ch_num = "0"
+
+            if chapters_list:
+                chapters_list = sorted(chapters_list, key=_chapter_sort_key)
+                if ch_start is not None or ch_end is not None:
+                    lo = float(ch_start) if ch_start is not None else 0.0
+                    hi = float(ch_end) if ch_end is not None else float("inf")
+                    chapters_list = [ch for ch in chapters_list if lo <= _chapter_sort_key(ch) <= hi]
+
+                all_chapter_ids = []
+                for ch in chapters_list:
+                    ch["manga_id"] = manga_id
+                    ch["manga_title"] = title
+                    ch["source"] = source
+                    if "id" not in ch:
+                        ch["id"] = ch.get("chapter_id", str(ch.get("chapter")))
+                    all_chapter_ids.append(ch["id"])
+
+                uploaded_set = (
+                    set()
+                    if force_rescrape
+                    else await self.db_master.get_uploaded_chapters_bulk(all_chapter_ids)
+                )
+
+                for ch in chapters_list:
+                    if self.abort_event.is_set():
+                        return False
+                    last_ch_num = str(ch.get("chapter", last_ch_num))
+                    if ch["id"] in uploaded_set:
+                        existing_mid = await self.db_master.get_chapter_message_id(ch["id"])
+                        if existing_mid:
+                            dumped_msg_ids.append(int(existing_mid))
+                        continue
+
+                    mid = await self.process_chapter(ch, batch_mode=True)
+                    if mid:
+                        dumped_msg_ids.append(mid)
+                    if self.abort_event.is_set():
+                        return False
+                    await asyncio.sleep(2.0)
+
+            if self.abort_event.is_set():
+                return False
+
+            encoded_id = encode_payload(manga_id)
+            start_param = f"manga_{encoded_id}"
+            target_dump = self.dump_channel_id or self.upload_channel_id
+            if target_dump and dumped_msg_ids:
+                await self.db_master.save_filestore_batch(
+                    batch_id=start_param,
+                    channel_id=target_dump,
+                    message_ids=dumped_msg_ids,
+                    title=title,
+                    manga_id=manga_id,
+                )
+
+            await self.db_master.track_ongoing_manga(
+                manga_id=manga_id,
+                source=source,
+                manga_link=manga_link,
+                title=title,
+                last_chapter=last_ch_num,
+                status=status,
+                batch_id=start_param,
+            )
+
+            total_ch = len(chapters_list) if chapters_list else 0
+            await self.db_master.post_queue.update_one(
+                {"_id": doc_id},
+                {
+                    "$set": {
+                        "title": title,
+                        "manga_type": manga_type,
+                        "chapters_count": str(total_ch),
+                        "status": status,
+                        "synopsis": raw_synopsis,
+                        "genres": genres,
+                        "rating": rating,
+                        "cover_url": cover_url,
+                        "start_param": start_param,
+                        "source": source,
+                        "manga_id": manga_id,
+                        "ready_to_post": True,
+                    }
+                },
+            )
+            logger.info(f"◈ Dump Complete ({total_ch} ch): {title} -> Marked READY TO POST")
+            return True
+
+        except asyncio.CancelledError:
+            logger.info("◈ Instant dump cancelled cleanly.")
+            return False
+        except Exception as e:
+            logger.error(f"Instant dump error ({manga_link}): {e}", exc_info=True)
+            await self._send_alert(
+                f"<b>›› ✕ ᴅᴜᴍᴘ ᴇʀʀᴏʀ (sᴋɪᴘᴘᴇᴅ)</b>\n\n"
+                f"<blockquote>▸ ᴜʀʟ : <code>{html.escape(manga_link)}</code>\n"
+                f"▸ ᴇʀʀᴏʀ : <code>{html.escape(str(e)[:180])}</code></blockquote>"
+            )
+            await self.db_master.remove_from_queue(doc_id)
+            return False
+        finally:
+            self.processing = False
+            await self.cleanup_downloads()
+
+    # ==========================================
+    # ◈ STAGE 2: SCHEDULED MAIN CHANNEL PUBLISHER
+    # ==========================================
+    async def publish_ready_item(self, item: dict) -> bool:
+        """Publishes an already-dumped queue item to the Main Channel at its IST slot."""
+        temp_cover_path = None
+        banner_bio = None
+        doc_id = item.get("_id")
+
+        try:
+            await self.resolve_dynamic_config()
+            title = item.get("title") or "Unknown Title"
+            manga_type = item.get("manga_type") or "Manhwa"
+            chapters_count = item.get("chapters_count") or "0"
+            status = item.get("status") or "Ongoing"
+            raw_synopsis = item.get("synopsis") or "No synopsis available."
+            genres = item.get("genres") or "Manhwa"
+            rating = item.get("rating")
+            cover_url = item.get("cover_url") or ""
+            start_param = item.get("start_param") or f"manga_{encode_payload(item.get('manga_id', ''))}"
+            source = item.get("source") or "mangadex"
+            manga_id = item.get("manga_id") or "item"
+
+            clean_syn = censor_text(raw_synopsis)
+            if len(clean_syn) > 450:
+                clean_syn = clean_syn[:447].rstrip() + "..."
+
+            caption = build_main_channel_caption(
+                title=censor_text(title),
+                manga_type=manga_type,
+                chapters=str(chapters_count),
+                status=status,
+                synopsis=clean_syn,
+            )
+            keyboard = kb_main_channel_post(start_param)
+
+            final_photo = None
+            if cover_url:
+                try:
+                    safe_id = re.sub(r"[^a-zA-Z0-9]", "", str(manga_id))[:20]
+                    temp_cover_path = self.download_dir / f"hd_cover_{safe_id}.jpg"
+                    api_instance = self.get_api_instance(source)
+                    source_headers = getattr(api_instance, "headers", None)
+                    async with Downloader(self.Config) as downloader:
+                        ok = await downloader.download_cover(cover_url, temp_cover_path, headers=source_headers)
+                        if ok and temp_cover_path.exists():
+                            banner_bio = await generate_dual_banner(
+                                str(temp_cover_path),
+                                title,
+                                genres,
+                                raw_synopsis,
+                                media_type=manga_type,
+                                chapters=str(chapters_count),
+                                rating=rating,
+                            )
+                            final_photo = banner_bio or str(temp_cover_path)
+                except Exception as e:
+                    logger.error(f"HD Banner generation error: {e}")
+
+            if not final_photo and item.get("banner_file_id"):
+                final_photo = item["banner_file_id"]
+
+            if self.upload_channel_id:
+                if final_photo:
+                    await self.telegram.app.send_photo(
+                        chat_id=self.upload_channel_id,
+                        photo=final_photo,
+                        caption=caption,
+                        reply_markup=keyboard,
+                        parse_mode=enums.ParseMode.HTML,
+                    )
+                else:
+                    await self.telegram.app.send_message(
+                        chat_id=self.upload_channel_id,
+                        text=caption,
+                        reply_markup=keyboard,
+                        parse_mode=enums.ParseMode.HTML,
+                        disable_web_page_preview=True,
+                    )
+                logger.info(f"◈ Published {title} to Main Channel at {format_ist_12h()} IST")
+
+            await self.db_master.remove_from_queue(doc_id)
+            return True
+        except Exception as e:
+            logger.error(f"Publish error: {e}", exc_info=True)
+            return False
+        finally:
+            if banner_bio:
+                try:
+                    banner_bio.close()
+                except Exception:
+                    pass
+            if temp_cover_path and temp_cover_path.exists():
+                temp_cover_path.unlink(missing_ok=True)
+            _trim_memory()
+
+    # ==========================================
+    # ◈ ENGINE 1: INSTANT DUMP + 12-HOUR IST PUBLISHER
     # ==========================================
     async def ist_scheduler_loop(self):
-        logger.info("◈ Starting 12-Hour AM/PM IST Main Channel Scheduler...")
+        logger.info("◈ Starting Instant Dump + 12-Hour AM/PM IST Publisher...")
         while True:
             try:
-                # 1. Always allow priority > 0 items (e.g. /rescrape) to run immediately
-                next_item = await self.db_master.get_next_in_queue()
-                if next_item and int(next_item.get("priority", 0)) > 0 and not self.processing:
-                    self.abort_event.clear()
-                    self.active_queue_task = asyncio.create_task(self.process_queue_item(next_item))
-                    try:
-                        await self.active_queue_task
-                    finally:
-                        self.active_queue_task = None
-                    await asyncio.sleep(5)
-                    continue
+                # 1. Immediately dump any un-processed URL in the queue (PDFs go to Dump Channel right away)
+                if not self.processing:
+                    unprepared = await self.db_master.post_queue.find_one(
+                        {"ready_to_post": {"$ne": True}},
+                        sort=[("priority", -1), ("added_at", 1)],
+                    )
+                    if unprepared:
+                        self.abort_event.clear()
+                        self.active_queue_task = asyncio.create_task(self.prepare_queue_item(unprepared))
+                        try:
+                            await self.active_queue_task
+                        except asyncio.CancelledError:
+                            logger.info("◈ Instant dump stopped cleanly.")
+                        finally:
+                            self.active_queue_task = None
+                        await asyncio.sleep(3)
+                        continue
 
-                # 2. Scheduled 12-hour AM/PM IST posting
-                if not await self.db_master.is_scheduler_paused() and not self.processing:
+                # 2. At configured 12-hour IST slots, publish the next READY item to Main Channel
+                if not await self.db_master.is_scheduler_paused():
                     ist_now = now_ist()
                     current_slot = format_ist_12h(ist_now)
                     slot_key = f"{ist_now.strftime('%Y-%m-%d')}_{current_slot}"
                     configured_slots = await self.db_master.get_post_times()
                     last_slot = await self.db_master.get_last_posted_slot()
 
-                    if current_slot in configured_slots and slot_key != last_slot and next_item:
-                        await self.db_master.set_last_posted_slot(slot_key)
-                        self.abort_event.clear()
-                        self.active_queue_task = asyncio.create_task(self.process_queue_item(next_item))
-                        try:
-                            await self.active_queue_task
-                        except asyncio.CancelledError:
-                            logger.info("◈ Scheduled job cancelled cleanly.")
-                        finally:
-                            self.active_queue_task = None
+                    if current_slot in configured_slots and slot_key != last_slot:
+                        ready_item = await self.db_master.get_next_in_queue(ready_only=True)
+                        if ready_item:
+                            await self.db_master.set_last_posted_slot(slot_key)
+                            await self.publish_ready_item(ready_item)
 
-                await asyncio.sleep(30)
+                await asyncio.sleep(10)
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 logger.error(f"IST Scheduler error: {e}")
-                await asyncio.sleep(30)
+                await asyncio.sleep(15)
 
     # ==========================================
     # ◈ ENGINE 2: ONGOING MANHWA AUTO-UPDATER (2-3 HOURS)
