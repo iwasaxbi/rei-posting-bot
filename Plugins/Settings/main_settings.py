@@ -351,7 +351,8 @@ async def edit_pic_step1(client, callback_query):
 @Client.on_message(
     filters.private
     & (filters.text | filters.forwarded)
-    & ~filters.command(["start", "help", "cancel", "stop", "flush", "rescrape"])
+    & ~filters.regex(r"^/"),
+    group=10
 )
 async def capture_ui_and_settings(client, message):
     user_id = message.from_user.id
@@ -401,7 +402,7 @@ async def capture_ui_and_settings(client, message):
         await message.reply_text(f"◈ <i>{key.title()} updated successfully for your account.</i>", parse_mode=enums.ParseMode.HTML)
 
 
-@Client.on_message(filters.private & filters.photo & ~filters.command(["start", "help", "cancel", "stop", "flush", "rescrape"]))
+@Client.on_message(filters.private & filters.photo, group=10)
 async def capture_ui_photo(client, message):
     user_id = message.from_user.id
     from Plugins.helper import user_states
