@@ -9,7 +9,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from config import Config, LOGGER
 from database.database import db
 from Plugins.censor import censor_text
-from Plugins.downloader import dump_manga_chapters
+from Plugins.downloading import dump_manga_chapters
 from Plugins.scraper import chapter_sort_key, scrape_manga_url
 from Plugins.ui_helper import format_main_post_caption, kb_read_now
 
