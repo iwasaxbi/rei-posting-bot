@@ -13,6 +13,7 @@ from aiogram.types import CallbackQuery, Message
 
 from config import Config, LOGGER
 from database.database import db
+from Plugins.downloading import request_dump_stop
 from Plugins.scheduler import check_all_ongoing, check_single_ongoing, publish_queue_item
 from Plugins.scraper import detect_source
 from Plugins.ui_helper import (
@@ -620,7 +621,8 @@ async def cb_queue_delete(callback: CallbackQuery, bot: Bot) -> None:
         return
     _, doc_id, page_str = callback.data.split(":")
     await db.remove_from_queue(doc_id)
-    await callback.answer("Removed from queue.")
+    request_dump_stop()
+    await callback.answer("Removed from queue & active dump stopped.")
     await _render_queue(bot, callback.from_user.id, callback.message.chat.id, int(page_str), callback.message.message_id)
 
 

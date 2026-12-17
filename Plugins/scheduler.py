@@ -10,7 +10,12 @@ from aiogram.types import InlineKeyboardMarkup
 from config import Config, LOGGER
 from database.database import db
 from Plugins.censor import censor_text
-from Plugins.downloading import dump_manga_chapters
+from Plugins.downloading import (
+    dump_manga_chapters,
+    is_dump_stopped,
+    request_dump_stop,
+    reset_dump_stop,
+)
 from Plugins.scraper import chapter_sort_key, scrape_manga_url
 from Plugins.ui_helper import format_main_post_caption, kb_read_now, styled_btn
 
@@ -160,11 +165,18 @@ async def _pdf_dumper_loop(bot: Bot) -> None:
                 continue
 
             async with _dump_lock:
+                # Clear any previous Clear Queue stop signal before starting a fresh item
+                reset_dump_stop()
+
                 doc_id = str(item["_id"])
                 manga_id = item.get("manga_id") or doc_id
                 manga_link = item.get("manga_link", "")
 
                 res = await scrape_manga_url(manga_link)
+                if is_dump_stopped():
+                    log.info(f"Dumper aborted right after scrape by Clear Queue ({manga_id}).")
+                    continue
+
                 if not res.get("ok"):
                     log.warning(f"Dumper scrape failed for {manga_link}: {res.get('error')}")
                     await _notify_log(
@@ -181,6 +193,11 @@ async def _pdf_dumper_loop(bot: Bot) -> None:
                     manga_data=res,
                     db_channel_id=db_ch,
                 )
+
+                # Never mark partially dumped manga as ready if Clear Queue interrupted it
+                if is_dump_stopped():
+                    log.info(f"Dump interrupted by Clear Queue for {res['title']} ({manga_id}); skipping ready_to_post.")
+                    continue
 
                 if all_msg_ids:
                     await db.update_queue_item(
@@ -275,6 +292,7 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
             ]
 
             if new_chapters:
+                reset_dump_stop()
                 _, newly_uploaded = await dump_manga_chapters(
                     bot=bot,
                     manga_id=manga_id,
@@ -405,6 +423,7 @@ async def _ongoing_updater_loop(bot: Bot) -> None:
 def start_background_engines(bot: Bot) -> None:
     """Starts all 3 background autopilot loops safely."""
     stop_background_engines()
+    reset_dump_stop()
     _engine_tasks.append(asyncio.create_task(_pdf_dumper_loop(bot)))
     _engine_tasks.append(asyncio.create_task(_ist_scheduler_loop(bot)))
     _engine_tasks.append(asyncio.create_task(_ongoing_updater_loop(bot)))
@@ -413,6 +432,7 @@ def start_background_engines(bot: Bot) -> None:
 
 def stop_background_engines() -> None:
     """Cancels all running background tasks cleanly on shutdown."""
+    request_dump_stop()
     for task in _engine_tasks:
         if not task.done():
             task.cancel()
