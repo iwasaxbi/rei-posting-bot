@@ -1,6 +1,9 @@
 import asyncio
 import html
 import math
+import os
+
+import psutil
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -49,7 +52,8 @@ ADMIN_BOT_COMMANDS = [
     BotCommand(command="scheduler", description="↻ 30-ᴅᴀʏ sᴄʜᴇᴅᴜʟᴇʀ"),
     BotCommand(command="ongoing", description="↻ ᴏɴɢᴏɪɴɢ ᴛʀᴀᴄᴋᴇʀ"),
     BotCommand(command="settings", description="✦ ʙᴏᴛ & ᴄʜᴀɴɴᴇʟ sᴇᴛᴛɪɴɢs"),
-    BotCommand(command="stats", description="✦ sʏsᴛᴇᴍ & ᴘɪᴘᴇʟɪɴᴇ sᴛᴀᴛs"),
+    BotCommand(command="stats", description="✦ ᴘɪᴘᴇʟɪɴᴇ & ǫᴜᴇᴜᴇ sᴛᴀᴛs"),
+    BotCommand(command="sysinfo", description="✦ sʏsᴛᴇᴍ & ʀᴇsᴏᴜʀᴄᴇ ᴜsᴀɢᴇ"),
     BotCommand(command="users", description="✦ ᴛᴏᴛᴀʟ ʙᴏᴛ ᴜsᴇʀs & ᴀᴅᴍɪɴs"),
     BotCommand(command="addadmin", description="＋ ᴀᴅᴅ ᴀᴅᴍɪɴ ʙʏ ɪᴅ"),
     BotCommand(command="deladmin", description="✕ ʀᴇᴍᴏᴠᴇ ᴀᴅᴍɪɴ ʙʏ ɪᴅ"),
@@ -218,6 +222,111 @@ async def cmd_stats(message: Message, state: FSMContext, bot: Bot) -> None:
         f"▸ ᴜsᴇʀs / ᴀᴅᴍɪɴs : <code>{total_users}</code> / <code>{len(db.get_admins())}</code>\n"
         f"▸ ᴘʜᴏᴛᴏ ᴘᴏᴏʟs : <code>S:{counts['START']} | Q:{counts['QUEUE']} | A:{counts['SETTINGS']}</code>"
         f"</blockquote>"
+    )
+    await send_anchor_menu(
+        bot=bot,
+        user_id=uid,
+        chat_id=message.chat.id,
+        text=text,
+        reply_markup=_kb_back_home(),
+        user_msg_id=message.message_id,
+        photo=db.pick_random_photo("SETTINGS"),
+    )
+
+
+def _collect_sysinfo_sync() -> dict:
+    """Runs blocking psutil probes in a worker thread so the event loop never stalls."""
+    disk = psutil.disk_usage("/")
+    ram = psutil.virtual_memory()
+    swap = psutil.swap_memory()
+    cpu_pct = psutil.cpu_percent(interval=0.5)
+    net = psutil.net_io_counters()
+    proc = psutil.Process(os.getpid())
+    bot_cpu = proc.cpu_percent(interval=0.1)
+    bot_mem_mb = proc.memory_info().rss / (1024 ** 2)
+
+    gb = 1024 ** 3
+    mb = 1024 ** 2
+    return {
+        "disk_total": disk.total / gb,
+        "disk_used": disk.used / gb,
+        "disk_free": disk.free / gb,
+        "disk_pct": disk.percent,
+        "ram_total": ram.total / gb,
+        "ram_used": ram.used / gb,
+        "ram_free": ram.available / gb,
+        "ram_pct": ram.percent,
+        "swap_total": swap.total / gb,
+        "swap_used": swap.used / gb,
+        "swap_free": swap.free / gb,
+        "swap_pct": swap.percent,
+        "cpu_pct": cpu_pct,
+        "net_ok": net is not None,
+        "net_up_mb": (net.bytes_sent / mb) if net else 0.0,
+        "net_down_mb": (net.bytes_recv / mb) if net else 0.0,
+        "bot_cpu": bot_cpu,
+        "bot_mem_mb": bot_mem_mb,
+    }
+
+
+@commands_router.message(Command("sysinfo"))
+async def cmd_sysinfo(message: Message, state: FSMContext, bot: Bot) -> None:
+    if not await _require_admin(message):
+        return
+
+    uid = message.from_user.id
+    _cancel_timeout(uid)
+    await state.clear()
+
+    total_users, sys_data = await asyncio.gather(
+        db.users_col.count_documents({}),
+        asyncio.to_thread(_collect_sysinfo_sync),
+    )
+
+    delta = datetime.now(timezone.utc) - BOT_START_TIME
+    total_sec = int(delta.total_seconds())
+    days, rem = divmod(total_sec, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    uptime_str = f"{days}ᴅ {hours}ʜ {minutes}ᴍ"
+
+    disk_status = "✗ ʜɪɢʜ" if sys_data["disk_pct"] >= 80 else "✓ ɴᴏʀᴍᴀʟ"
+    ram_status = "✗ ʜɪɢʜ" if sys_data["ram_pct"] >= 80 else "✓ ɴᴏʀᴍᴀʟ"
+    cpu_status = "✗ ʜɪɢʜ" if sys_data["cpu_pct"] >= 80 else "✓ ɴᴏʀᴍᴀʟ"
+    net_status = "✓ ᴀᴠᴀɪʟᴀʙʟᴇ" if sys_data["net_ok"] else "✗ ᴏғғʟɪɴᴇ"
+
+    text = (
+        f"<b>✦ sʏsᴛᴇᴍ ᴜsᴀɢᴇ sᴛᴀᴛs</b>\n\n"
+        f"<blockquote>"
+        f"<b>≡ ʙᴏᴛ sᴛᴀᴛɪsᴛɪᴄs:</b>\n"
+        f"›› ᴛᴏᴛᴀʟ ᴜsᴇʀs: <code>{total_users}</code>\n"
+        f"›› ʙᴏᴛ sᴛᴀᴛᴜs: <code>✓ ʀᴜɴɴɪɴɢ</code>\n"
+        f"›› ᴜᴘᴛɪᴍᴇ: <code>{uptime_str}</code>\n"
+        f"›› ᴀᴅᴍɪɴs: <code>{len(db.get_admins())}</code>\n\n"
+        f"<b>≡ ᴅɪsᴋ ᴜsᴀɢᴇ:</b>\n"
+        f"›› ᴛᴏᴛᴀʟ: <code>{sys_data['disk_total']:.2f} ɢʙ</code>\n"
+        f"›› ᴜsᴇᴅ: <code>{sys_data['disk_used']:.2f} ɢʙ ({sys_data['disk_pct']:.1f}%)</code>\n"
+        f"›› ꜰʀᴇᴇ: <code>{sys_data['disk_free']:.2f} ɢʙ</code>\n"
+        f"›› sᴛᴀᴛᴜs: <code>{disk_status}</code>\n\n"
+        f"<b>≡ ʀᴀᴍ ᴜsᴀɢᴇ:</b>\n"
+        f"›› ᴛᴏᴛᴀʟ: <code>{sys_data['ram_total']:.2f} ɢʙ</code>\n"
+        f"›› ᴜsᴇᴅ: <code>{sys_data['ram_used']:.2f} ɢʙ ({sys_data['ram_pct']:.1f}%)</code>\n"
+        f"›› ꜰʀᴇᴇ: <code>{sys_data['ram_free']:.2f} ɢʙ</code>\n"
+        f"›› sᴛᴀᴛᴜs: <code>{ram_status}</code>\n\n"
+        f"<b>≡ sᴡᴀᴘ ᴜsᴀɢᴇ:</b>\n"
+        f"›› ᴛᴏᴛᴀʟ: <code>{sys_data['swap_total']:.2f} ɢʙ</code>\n"
+        f"›› ᴜsᴇᴅ: <code>{sys_data['swap_used']:.2f} ɢʙ ({sys_data['swap_pct']:.1f}%)</code>\n"
+        f"›› ꜰʀᴇᴇ: <code>{sys_data['swap_free']:.2f} ɢʙ</code>\n\n"
+        f"<b>≡ ᴄᴘᴜ &amp; ɴᴇᴛᴡᴏʀᴋ:</b>\n"
+        f"›› ᴄᴘᴜ ᴜsᴀɢᴇ: <code>{sys_data['cpu_pct']:.2f}% {cpu_status}</code>\n"
+        f"›› ɴᴇᴛᴡᴏʀᴋ: <code>{net_status}</code>\n"
+        f"›› ᴜᴘʟᴏᴀᴅᴇᴅ: <code>{sys_data['net_up_mb']:.2f} ᴍʙ</code>\n"
+        f"›› ᴅᴏᴡɴʟᴏᴀᴅᴇᴅ: <code>{sys_data['net_down_mb']:.2f} ᴍʙ</code>\n\n"
+        f"<b>≡ ʙᴏᴛ ʀᴇsᴏᴜʀᴄᴇ ᴜsᴀɢᴇ:</b>\n"
+        f"›› ᴄᴘᴜ: <code>{sys_data['bot_cpu']:.2f}%</code>\n"
+        f"›› ᴍᴇᴍᴏʀʏ: <code>{sys_data['bot_mem_mb']:.2f} ᴍʙ</code>"
+        f"</blockquote>\n\n"
+        f"<i>• ᴜsᴇ ᴛʜɪs ɪɴꜰᴏʀᴍᴀᴛɪᴏɴ ᴛᴏ ᴍᴏɴɪᴛᴏʀ ʏᴏᴜʀ ʙᴏᴛ's ᴘᴇʀꜰᴏʀᴍᴀɴᴄᴇ!</i>"
     )
     await send_anchor_menu(
         bot=bot,

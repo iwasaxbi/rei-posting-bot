@@ -299,7 +299,6 @@ def kb_read_now(start_param: str, redirect_override: str = "") -> InlineKeyboard
 # ◆ STRICT SMALL CAPS KEYBOARDS (BLUE / GREEN / RED THEME)
 # ============================================================
 def kb_home(scheduler_paused: bool = False) -> InlineKeyboardMarkup:
-    sched_style = "danger" if scheduler_paused else "success"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -307,7 +306,7 @@ def kb_home(scheduler_paused: bool = False) -> InlineKeyboardMarkup:
                 styled_btn("◈ ᴘᴏsᴛ ǫᴜᴇᴜᴇ", callback_data="queue:0", style="primary"),
             ],
             [
-                styled_btn("↻ sᴄʜᴇᴅᴜʟᴇʀ", callback_data="scheduler", style=sched_style),
+                styled_btn("↻ sᴄʜᴇᴅᴜʟᴇʀ", callback_data="scheduler", style="primary"),
                 styled_btn("↻ ᴏɴɢᴏɪɴɢ", callback_data="ongoing", style="primary"),
             ],
             [
