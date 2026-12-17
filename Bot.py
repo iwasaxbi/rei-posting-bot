@@ -18,7 +18,9 @@ from Plugins.commands_menu import commands_router, sync_bot_commands
 from Plugins.commands_menu import commands_router, sync_bot_commands
 from Plugins.commands_menu import commands_router, sync_bot_commands
 from Plugins.menus import router as menus_router
-from Plugins.scheduler import start_background_engines, stop_background_engineslog = LOGGER("Bot")
+from Plugins.scheduler import start_background_engines, stop_background_engines
+
+log = LOGGER("Bot")
 
 
 # ============================================================
@@ -76,6 +78,13 @@ async def main() -> None:
         )
 
         start_background_engines(bot)
+
+        # Notify owner on startup / restart
+        with contextlib.suppress(Exception):
+            await bot.send_message(
+                chat_id=Config.OWNER_ID,
+                text="<b>›› ʜᴇʏ sᴇɴᴘᴀɪ!!\n ɪ'ᴍ ᴀʟɪᴠᴇ ɴᴏᴡ 🍃...</b>",
+            )
 
         # 4. Start polling
         await dp.start_polling(
