@@ -444,20 +444,25 @@ class Database:
         last_chapter: str,
         status: str = "Ongoing",
         batch_id: str = "",
+        banner_photo: str = "",
     ) -> None:
         is_completed = str(status).strip().lower() in ("completed", "finished", "complete")
+        set_data: Dict[str, Any] = {
+            "source": source,
+            "manga_link": manga_link.strip().rstrip("/"),
+            "title": title,
+            "last_chapter": str(last_chapter),
+            "status": "Completed" if is_completed else "Ongoing",
+            "batch_id": batch_id,
+            "updated_at": datetime.now(timezone.utc),
+        }
+        if banner_photo:
+            set_data["banner_photo"] = banner_photo
+
         await self.ongoing_tracker.update_one(
             {"_id": str(manga_id)},
             {
-                "$set": {
-                    "source": source,
-                    "manga_link": manga_link.strip().rstrip("/"),
-                    "title": title,
-                    "last_chapter": str(last_chapter),
-                    "status": "Completed" if is_completed else "Ongoing",
-                    "batch_id": batch_id,
-                    "updated_at": datetime.now(timezone.utc),
-                },
+                "$set": set_data,
                 "$setOnInsert": {"created_at": datetime.now(timezone.utc)},
             },
             upsert=True,

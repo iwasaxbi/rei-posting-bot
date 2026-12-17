@@ -5,13 +5,14 @@ from typing import Any, Dict, List
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+from aiogram.types import InlineKeyboardMarkup
 
 from config import Config, LOGGER
 from database.database import db
 from Plugins.censor import censor_text
 from Plugins.downloading import dump_manga_chapters
 from Plugins.scraper import chapter_sort_key, scrape_manga_url
-from Plugins.ui_helper import format_main_post_caption, kb_read_now
+from Plugins.ui_helper import format_main_post_caption, kb_read_now, styled_btn
 
 log = LOGGER(__name__)
 
@@ -129,6 +130,7 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
             last_chapter=chapters,
             status=status,
             batch_id=item.get("batch_id") or manga_id,
+            banner_photo=item.get("custom_banner_file_id") or item.get("official_cover") or "",
         )
 
     await _notify_log(
@@ -281,6 +283,7 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
                     chapters_subset=new_chapters,
                 )
 
+                banner_photo = doc.get("banner_photo") or res.get("official_cover") or ""
                 if newly_uploaded:
                     newly_uploaded.sort(key=chapter_sort_key)
                     latest_ch = newly_uploaded[-1]
@@ -290,6 +293,7 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
                         title=res["title"],
                         new_chapters=newly_uploaded,
                         latest_ch=latest_ch,
+                        banner_photo=banner_photo,
                     )
 
             # Update tracker status (auto-stops if Completed)
@@ -302,9 +306,15 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
                 last_chapter=latest_overall,
                 status=res["status"],
                 batch_id=manga_id,
+                banner_photo=doc.get("banner_photo") or res.get("official_cover") or "",
             )
         except Exception as e:
             log.error(f"check_single_ongoing error ({manga_id}): {e}", exc_info=True)
+
+
+def _pad_chapter(ch: str) -> str:
+    s = str(ch).strip()
+    return s.zfill(3) if s.isdigit() else s
 
 
 async def _post_chapter_update(
@@ -313,31 +323,48 @@ async def _post_chapter_update(
     title: str,
     new_chapters: List[str],
     latest_ch: str,
+    banner_photo: str = "",
 ) -> None:
     updates_ch = await db.get_updates_channel()
     if not updates_ch:
         return
 
     safe_title = html.escape(censor_text(title))
-    ch_label = (
-        f"Chapter {latest_ch}"
-        if len(new_chapters) == 1
-        else f"Chapters {new_chapters[0]} – {latest_ch}"
-    )
+    if len(new_chapters) == 1:
+        ch_line = f"ᴄʜᴀᴘᴛᴇʀ {_pad_chapter(latest_ch)} ɪs ᴏᴜᴛ!"
+    else:
+        ch_line = f"ᴄʜᴀᴘᴛᴇʀs {_pad_chapter(new_chapters[0])}–{_pad_chapter(latest_ch)} ᴀʀᴇ ᴏᴜᴛ!"
 
-    text = (
-        f"<blockquote><b>{safe_title}</b></blockquote>\n\n"
-        f"›› <b>ᴜᴘᴅᴀᴛᴇ:</b> <i>{html.escape(ch_label)} Updated</i>\n\n"
-        f'<blockquote><a href="{Config.MAIN_CHANNEL_URL}">» ᴘᴏᴡᴇʀᴇᴅ ʙʏ: ᴍᴀɴʜᴡᴀ ꜰʟɪx</a></blockquote>'
+    caption = (
+        f"<blockquote><b>❐ {safe_title} {html.escape(ch_line)}</b></blockquote>\n\n"
+        f"<b>➥ ʀᴇᴀᴅ ɴᴏᴡ</b>"
     )
     redir = await db.get_redirect_base_url()
     start_param = f"{manga_id}_ch{latest_ch}"
-    markup = kb_read_now(start_param, redirect_override=redir)
+    read_url = Config.build_read_url(start_param, redirect_override=redir)
+    markup = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [styled_btn("• ᴄʟɪᴄᴋ ʜᴇʀᴇ ᴛᴏ ʀᴇᴀᴅ •", url=read_url, style="primary")]
+        ]
+    )
 
     try:
+        if banner_photo:
+            try:
+                await bot.send_photo(
+                    chat_id=updates_ch,
+                    photo=banner_photo,
+                    caption=caption,
+                    parse_mode="HTML",
+                    reply_markup=markup,
+                )
+                return
+            except TelegramBadRequest as e:
+                log.warning(f"Update banner failed for {title}, falling back to text: {e}")
+
         await bot.send_message(
             chat_id=updates_ch,
-            text=text,
+            text=caption,
             parse_mode="HTML",
             reply_markup=markup,
             disable_web_page_preview=True,
