@@ -1,0 +1,392 @@
+import asyncio
+import html
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+
+from config import Config, LOGGER
+from database.database import db
+from Plugins.censor import censor_text
+from Plugins.downloader import dump_manga_chapters
+from Plugins.scraper import chapter_sort_key, scrape_manga_url
+from Plugins.ui_helper import format_main_post_caption, kb_read_now
+
+log = LOGGER(__name__)
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+# Engine task handles & locks
+_engine_tasks: List[asyncio.Task] = []
+_dump_lock = asyncio.Lock()
+_ongoing_lock = asyncio.Lock()
+
+
+# ============================================================
+# ◆ LOGGING SHIELD (LOG CHANNEL / OWNER DM)
+# ============================================================
+async def _notify_log(bot: Bot, message_html: str) -> None:
+    """Sends operational alerts/errors to Log Channel (fallback: Owner DM)."""
+    target = await db.get_log_channel() or Config.OWNER_ID
+    if not target:
+        return
+    try:
+        await bot.send_message(
+            chat_id=target,
+            text=message_html,
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+        )
+    except Exception as e:
+        log.warning(f"Failed to send log notification: {e}")
+
+
+# ============================================================
+# ◆ MAIN CHANNEL PUBLISHER (SCHEDULED + POST NOW)
+# ============================================================
+async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
+    """
+    Publishes a single queued Manhwa to the Main Channel using the exact
+    HTML template + READ NOW button, removes it from the queue, and registers
+    it in the Ongoing Tracker if status is Ongoing.
+    """
+    main_ch = await db.get_main_channel()
+    if not main_ch:
+        log.error("publish_queue_item aborted: Main Channel not configured.")
+        return False
+
+    doc_id = str(item["_id"])
+    manga_id = item.get("manga_id") or doc_id
+    title = item.get("title") or "Untitled"
+    manga_type = item.get("manga_type") or "Manhwa"
+    chapters = str(item.get("chapters_count") or "0")
+    status = item.get("status") or "Ongoing"
+    synopsis = item.get("synopsis") or ""
+    start_param = item.get("start_param") or manga_id
+
+    caption = format_main_post_caption(
+        title=title,
+        manga_type=manga_type,
+        chapters=chapters,
+        status=status,
+        synopsis=synopsis,
+    )
+    redir = await db.get_redirect_base_url()
+    markup = kb_read_now(start_param, redirect_override=redir)
+    photo = item.get("custom_banner_file_id") or item.get("official_cover")
+
+    sent = False
+    for attempt in range(3):
+        try:
+            if photo:
+                try:
+                    await bot.send_photo(
+                        chat_id=main_ch,
+                        photo=photo,
+                        caption=caption,
+                        parse_mode="HTML",
+                        reply_markup=markup,
+                    )
+                    sent = True
+                    break
+                except TelegramBadRequest as e:
+                    log.warning(f"Banner/cover failed for {title}, falling back to text: {e}")
+                    photo = None
+
+            await bot.send_message(
+                chat_id=main_ch,
+                text=caption,
+                parse_mode="HTML",
+                reply_markup=markup,
+                disable_web_page_preview=True,
+            )
+            sent = True
+            break
+        except TelegramRetryAfter as e:
+            await asyncio.sleep(int(e.retry_after) + 2)
+        except Exception as e:
+            log.error(f"Publish attempt {attempt + 1} failed for {title}: {e}")
+            await asyncio.sleep(3)
+
+    if not sent:
+        await _notify_log(
+            bot,
+            f"<b>× PUBLISH FAILED</b>\n<blockquote>▸ Title: {html.escape(title)}</blockquote>",
+        )
+        return False
+
+    # Remove from queue after successful post
+    await db.remove_from_queue(doc_id)
+
+    # Register in Ongoing Tracker if still Ongoing
+    if str(status).strip().lower() not in ("completed", "finished", "complete"):
+        await db.track_ongoing_manga(
+            manga_id=manga_id,
+            source=item.get("source", ""),
+            manga_link=item.get("manga_link", ""),
+            title=title,
+            last_chapter=chapters,
+            status=status,
+            batch_id=item.get("batch_id") or manga_id,
+        )
+
+    await _notify_log(
+        bot,
+        f"<b>▶ PUBLISHED TO MAIN CHANNEL</b>\n"
+        f"<blockquote>▸ Title: {html.escape(title)}\n▸ ID: <code>{html.escape(manga_id)}</code></blockquote>",
+    )
+    return True
+
+
+# ============================================================
+# ◆ ENGINE 1A: BACKGROUND PDF DUMPER WORKER
+# ============================================================
+async def _pdf_dumper_loop(bot: Bot) -> None:
+    """Continuously dumps pending queued Manhwas into the Private DB Channel."""
+    log.info("Engine 1A (Background PDF Dumper) started.")
+    while True:
+        try:
+            item = await db.get_next_pending_dump()
+            if not item:
+                await asyncio.sleep(15)
+                continue
+
+            db_ch = await db.get_db_channel()
+            if not db_ch:
+                await asyncio.sleep(30)
+                continue
+
+            async with _dump_lock:
+                doc_id = str(item["_id"])
+                manga_id = item.get("manga_id") or doc_id
+                manga_link = item.get("manga_link", "")
+
+                res = await scrape_manga_url(manga_link)
+                if not res.get("ok"):
+                    log.warning(f"Dumper scrape failed for {manga_link}: {res.get('error')}")
+                    await _notify_log(
+                        bot,
+                        f"<b>× SCRAPE FAILED</b>\n<blockquote>▸ URL: <code>{html.escape(manga_link)}</code>\n"
+                        f"▸ Error: {html.escape(str(res.get('error', 'Unknown')))}</blockquote>",
+                    )
+                    await asyncio.sleep(20)
+                    continue
+
+                all_msg_ids, newly_uploaded = await dump_manga_chapters(
+                    bot=bot,
+                    manga_id=manga_id,
+                    manga_data=res,
+                    db_channel_id=db_ch,
+                )
+
+                if all_msg_ids:
+                    await db.update_queue_item(
+                        doc_id,
+                        {
+                            "title": res["title"],
+                            "manga_type": res["type"],
+                            "chapters_count": res["chapters_count"],
+                            "status": res["status"],
+                            "synopsis": res["synopsis"],
+                            "official_cover": res["official_cover"],
+                            "batch_id": manga_id,
+                            "start_param": manga_id,
+                            "ready_to_post": True,
+                        },
+                    )
+                    log.info(
+                        f"Dump Ready: {res['title']} ({manga_id}) | "
+                        f"Total: {len(all_msg_ids)} | New: {len(newly_uploaded)}"
+                    )
+                else:
+                    log.warning(f"No chapters dumped for {res['title']} ({manga_id}).")
+                    await asyncio.sleep(30)
+
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            log.error(f"PDF Dumper loop error: {e}", exc_info=True)
+            await asyncio.sleep(20)
+
+
+# ============================================================
+# ◆ ENGINE 1B: 12-HOUR AM/PM IST AUTO-POSTER
+# ============================================================
+async def _ist_scheduler_loop(bot: Bot) -> None:
+    """Posts 1 ready Manhwa from the queue at each configured 12-hour AM/PM IST slot."""
+    log.info("Engine 1B (12-Hour AM/PM IST Auto-Poster) started.")
+    while True:
+        try:
+            if await db.is_scheduler_paused():
+                await asyncio.sleep(20)
+                continue
+
+            now_ist = datetime.now(IST)
+            current_slot = now_ist.strftime("%I:%M %p").lstrip("0")
+            slot_key = f"{now_ist.strftime('%Y-%m-%d')}_{current_slot}"
+
+            active_slots = await db.get_post_times()
+            if current_slot in active_slots:
+                last_slot = await db.get_last_posted_slot()
+                if last_slot != slot_key:
+                    item = await db.get_next_ready_in_queue()
+                    if item:
+                        ok = await publish_queue_item(bot, item)
+                        if ok:
+                            await db.set_last_posted_slot(slot_key)
+                    else:
+                        log.info(f"IST slot {current_slot} triggered, but no ready Manhwa in queue.")
+                        await db.set_last_posted_slot(slot_key)
+
+            await asyncio.sleep(20)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            log.error(f"IST Scheduler loop error: {e}", exc_info=True)
+            await asyncio.sleep(20)
+
+
+# ============================================================
+# ◆ ENGINE 2: ONGOING MANHWA AUTO-UPDATER
+# ============================================================
+async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
+    """Checks one tracked Ongoing Manhwa for new chapters, dumps them, and posts to Updates Channel."""
+    async with _ongoing_lock:
+        try:
+            doc = await db.ongoing_tracker.find_one({"_id": str(manga_id)})
+            if not doc or doc.get("status") != "Ongoing":
+                return
+
+            db_ch = await db.get_db_channel()
+            if not db_ch:
+                return
+
+            res = await scrape_manga_url(doc["manga_link"])
+            if not res.get("ok"):
+                return
+
+            existing_map = await db.get_manga_chapter_map(manga_id)
+            new_chapters = [
+                ch for ch in res.get("chapters", [])
+                if str(ch["chapter"]) not in existing_map
+            ]
+
+            if new_chapters:
+                _, newly_uploaded = await dump_manga_chapters(
+                    bot=bot,
+                    manga_id=manga_id,
+                    manga_data=res,
+                    db_channel_id=db_ch,
+                    chapters_subset=new_chapters,
+                )
+
+                if newly_uploaded:
+                    newly_uploaded.sort(key=chapter_sort_key)
+                    latest_ch = newly_uploaded[-1]
+                    await _post_chapter_update(
+                        bot=bot,
+                        manga_id=manga_id,
+                        title=res["title"],
+                        new_chapters=newly_uploaded,
+                        latest_ch=latest_ch,
+                    )
+
+            # Update tracker status (auto-stops if Completed)
+            latest_overall = res.get("latest_chapter") or doc.get("last_chapter", "0")
+            await db.track_ongoing_manga(
+                manga_id=manga_id,
+                source=res["source"],
+                manga_link=res["url"],
+                title=res["title"],
+                last_chapter=latest_overall,
+                status=res["status"],
+                batch_id=manga_id,
+            )
+        except Exception as e:
+            log.error(f"check_single_ongoing error ({manga_id}): {e}", exc_info=True)
+
+
+async def _post_chapter_update(
+    bot: Bot,
+    manga_id: str,
+    title: str,
+    new_chapters: List[str],
+    latest_ch: str,
+) -> None:
+    updates_ch = await db.get_updates_channel()
+    if not updates_ch:
+        return
+
+    safe_title = html.escape(censor_text(title))
+    ch_label = (
+        f"Chapter {latest_ch}"
+        if len(new_chapters) == 1
+        else f"Chapters {new_chapters[0]} – {latest_ch}"
+    )
+
+    text = (
+        f"<blockquote><b>{safe_title}</b></blockquote>\n\n"
+        f"›› <b>ᴜᴘᴅᴀᴛᴇ:</b> <i>{html.escape(ch_label)} Updated</i>\n\n"
+        f'<blockquote><a href="{Config.MAIN_CHANNEL_URL}">» ᴘᴏᴡᴇʀᴇᴅ ʙʏ: {Config.CHANNEL_BRAND_NAME.lower()}</a></blockquote>'
+    )
+    redir = await db.get_redirect_base_url()
+    start_param = f"{manga_id}_ch{latest_ch}"
+    markup = kb_read_now(start_param, redirect_override=redir)
+
+    try:
+        await bot.send_message(
+            chat_id=updates_ch,
+            text=text,
+            parse_mode="HTML",
+            reply_markup=markup,
+            disable_web_page_preview=True,
+        )
+    except Exception as e:
+        log.error(f"Failed to post update for {title}: {e}")
+
+
+async def check_all_ongoing(bot: Bot) -> None:
+    """Iterates through all tracked Ongoing Manhwas and checks for new chapters."""
+    try:
+        items = await db.get_all_ongoing()
+        for item in items:
+            await check_single_ongoing(bot, str(item["_id"]))
+            await asyncio.sleep(5)
+    except Exception as e:
+        log.error(f"check_all_ongoing error: {e}", exc_info=True)
+
+
+async def _ongoing_updater_loop(bot: Bot) -> None:
+    """Runs Engine 2 every ONGOING_CHECK_INTERVAL_HOURS hours."""
+    interval_sec = Config.ONGOING_CHECK_INTERVAL_HOURS * 3600
+    log.info(f"Engine 2 (Ongoing Auto-Updater) started (every {Config.ONGOING_CHECK_INTERVAL_HOURS}h).")
+    while True:
+        try:
+            await asyncio.sleep(interval_sec)
+            await check_all_ongoing(bot)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            log.error(f"Ongoing updater loop error: {e}", exc_info=True)
+            await asyncio.sleep(60)
+
+
+# ============================================================
+# ◆ ENGINE LIFECYCLE MANAGEMENT
+# ============================================================
+def start_background_engines(bot: Bot) -> None:
+    """Starts all 3 background autopilot loops safely."""
+    stop_background_engines()
+    _engine_tasks.append(asyncio.create_task(_pdf_dumper_loop(bot)))
+    _engine_tasks.append(asyncio.create_task(_ist_scheduler_loop(bot)))
+    _engine_tasks.append(asyncio.create_task(_ongoing_updater_loop(bot)))
+    log.info("All 3 Autopilot Background Engines are running.")
+
+
+def stop_background_engines() -> None:
+    """Cancels all running background tasks cleanly on shutdown."""
+    for task in _engine_tasks:
+        if not task.done():
+            task.cancel()
+    _engine_tasks.clear()

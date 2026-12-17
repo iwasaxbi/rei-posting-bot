@@ -1,4 +1,6 @@
+import logging
 import os
+from typing import List
 
 
 def _env_int(key: str, default: int = 0) -> int:
@@ -11,122 +13,115 @@ def _env_int(key: str, default: int = 0) -> int:
         return default
 
 
+def LOGGER(name: str) -> logging.Logger:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="[%(asctime)s - %(levelname)s] - %(name)s - %(message)s",
+        datefmt="%d-%b-%y %H:%M:%S",
+    )
+    return logging.getLogger(name)
+
+
 class Config:
     # ==========================================
-    # ◈ TELEGRAM & AUTH CONFIGURATION
+    # ◆ TELEGRAM & ADMIN AUTH
     # ==========================================
-    BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-    USER_ID = _env_int("USER_ID", _env_int("OWNER_ID", 0))
-    OWNER_ID = USER_ID  # Alias for Cron Job Bot UI compatibility
-    API_ID = _env_int("API_ID", 0)
-    API_HASH = os.getenv("API_HASH", "").strip()
+    BOT_TOKEN: str = os.getenv("BOT_TOKEN", "").strip()
+    OWNER_ID: int = _env_int("OWNER_ID", _env_int("USER_ID", 0))
+    USER_ID: int = OWNER_ID  # Backward-compatible alias
 
     # ==========================================
-    # ◈ DATABASE CONFIGURATION (SHARED MONGODB)
+    # ◆ SHARED MONGODB (SYNCED WITH FILESTORE BOT)
     # ==========================================
-    DB_NAME = os.getenv("DB_NAME", "MangaBot_DB").strip()
-    DB_URL = os.getenv("DB_URL", "").strip()
-    USE_DATABASE = os.getenv("USE_DATABASE", "true").lower() == "true"
+    DB_URL: str = os.getenv("DB_URL", os.getenv("DATABASE_URI", "")).strip()
+    DB_NAME: str = os.getenv("DB_NAME", "axbi_db").strip()
 
     # ==========================================
-    # ◈ CHANNELS (ENV FALLBACKS — OVERRIDABLE IN DB)
+    # ◆ CHANNELS (ENV FALLBACKS — OVERRIDABLE IN DB)
     # ==========================================
-    MAIN_CHANNEL_ID = _env_int("MAIN_CHANNEL_ID", 0)
-    UPDATES_CHANNEL_ID = _env_int("UPDATES_CHANNEL_ID", 0)
-    DUMP_CHANNEL_ID = _env_int("DUMP_CHANNEL_ID", 0)
-    LOG_CHANNEL_ID = _env_int("LOG_CHANNEL_ID", 0)
+    MAIN_CHANNEL_ID: int = _env_int("MAIN_CHANNEL_ID", 0)
+    UPDATES_CHANNEL_ID: int = _env_int("UPDATES_CHANNEL_ID", 0)
+    DB_CHANNEL_ID: int = _env_int("DB_CHANNEL_ID", _env_int("DUMP_CHANNEL_ID", 0))
+    LOG_CHANNEL_ID: int = _env_int("LOG_CHANNEL_ID", 0)
 
-    MAIN_CHANNEL_URL = os.getenv("MAIN_CHANNEL_URL", "https://t.me/axbimanhwa").strip()
-    CHANNEL_BRAND_NAME = os.getenv("CHANNEL_BRAND_NAME", "MANHWA FLIX").strip()
+    MAIN_CHANNEL_URL: str = os.getenv("MAIN_CHANNEL_URL", "https://t.me/axbimanhwa").strip()
+    CHANNEL_BRAND_NAME: str = os.getenv("CHANNEL_BRAND_NAME", "MANHWA FLIX").strip()
 
     # ==========================================
-    # ◈ VERCEL REDIRECTOR + FILESTORE BOT SYNC
+    # ◆ REDIRECTOR & FILESTORE BOT SYNC
     # ==========================================
-    VERCEL_SHIELD_URL = os.getenv("VERCEL_SHIELD_URL", "").strip().rstrip("/")
-    REDIRECT_BASE_URL = (
+    REDIRECT_BASE_URL: str = (
         os.getenv("REDIRECT_BASE_URL", "").strip().rstrip("/")
-        or VERCEL_SHIELD_URL
+        or os.getenv("VERCEL_SHIELD_URL", "").strip().rstrip("/")
     )
-    FILESTORE_BOT_USERNAME = (
-        os.getenv("FILESTORE_BOT_USERNAME", "FlixChanBot").strip().lstrip("@")
+    FILESTORE_BOT_USERNAME: str = (
+        os.getenv("FILESTORE_BOT_USERNAME", "AxbiFlixBot").strip().lstrip("@")
     )
-    FILE_STORE_BOT_USERNAME = FILESTORE_BOT_USERNAME  # Backward-compatible alias
-
-    SHORTX_API = os.getenv("SHORTX_API", "").strip()
-    SHAREUS_API = os.getenv("SHAREUS_API", "").strip()
 
     @classmethod
-    def build_read_url(cls, start_param: str) -> str:
+    def build_read_url(cls, start_param: str, redirect_override: str = "") -> str:
         """
-        Future-proof READ NOW / DOWNLOAD link builder:
-        - If REDIRECT_BASE_URL is set -> {REDIRECT_BASE_URL}/{start_param}
-        - Otherwise -> https://t.me/{FILESTORE_BOT_USERNAME}?start={start_param}
+        Future-proof button link builder:
+        - Uses DB/ENV REDIRECT_BASE_URL if set -> {REDIRECT_BASE_URL}/{start_param}
+        - Otherwise falls back to -> https://t.me/{FILESTORE_BOT_USERNAME}?start={start_param}
         """
         param = str(start_param or "").strip().lstrip("/")
-        if cls.REDIRECT_BASE_URL:
-            return f"{cls.REDIRECT_BASE_URL}/{param}"
+        base = (redirect_override or cls.REDIRECT_BASE_URL).strip().rstrip("/")
+        if base:
+            return f"{base}/{param}"
         return f"https://t.me/{cls.FILESTORE_BOT_USERNAME}?start={param}"
 
     # ==========================================
-    # ◈ 30-DAY DUAL-ENGINE AUTOPILOT (12-HOUR AM/PM IST)
+    # ◆ 30-DAY DUAL-ENGINE AUTOPILOT (12-HOUR IST)
     # ==========================================
-    TIMEZONE = "Asia/Kolkata"
-    DEFAULT_POST_TIMES = ["12:00 PM", "6:00 PM"]  # Strict 12-hour AM/PM IST
-    ONGOING_CHECK_INTERVAL_HOURS = max(1, _env_int("ONGOING_CHECK_INTERVAL_HOURS", 3))
-    CHECK_INTERVAL = _env_int("CHECK_INTERVAL", 300)
-    MAX_CHAPTERS_PER_CHECK = _env_int("MAX_CHAPTERS", 5)
-    LOOKBACK_HOURS = 24
+    TIMEZONE: str = "Asia/Kolkata"
+    DEFAULT_POST_TIMES: List[str] = ["12:00 PM", "9:00 PM"]
+    ONGOING_CHECK_INTERVAL_HOURS: int = max(2, _env_int("ONGOING_CHECK_INTERVAL_HOURS", 3))
+    STATE_TIMEOUT_SECONDS: int = 300  # 5-minute anti-freeze input timeout
 
     # ==========================================
-    # ◈ FILE, MEMORY & SERVER LIMITS (RENDER 512 MB)
+    # ◆ FILE, MEMORY & SERVER LIMITS
     # ==========================================
-    DOWNLOAD_DIR = "downloads"
-    STATE_FILE = "bot_state.json"
-    CACHE_FILE = "manga_ids_cache.json"
-
-    API_BASE = "https://api.mangadex.org"
-    WEB_BASE = "https://mangadex.org"
-
-    MAX_IMAGE_SIZE = 10 * 1024 * 1024  # 10 MB
-    MAX_PDF_SIZE = 50 * 1024 * 1024    # 50 MB
-    DEFAULT_FILENAME_FORMAT = "Chapter {chapter} {manga_name}"
-
-    PORT = _env_int("PORT", 8080)
-    TG_BOT_WORKERS = _env_int("TG_BOT_WORKERS", 4)
+    DOWNLOAD_DIR: str = "downloads"
+    MAX_IMAGE_SIZE: int = 10 * 1024 * 1024  # 10 MB
+    MAX_PDF_SIZE: int = 50 * 1024 * 1024    # 50 MB (Bot API limit)
+    DEFAULT_FILENAME_FORMAT: str = "Chapter {chapter} - {manga_name}"
+    PORT: int = _env_int("PORT", 8080)
 
     # ==========================================
-    # ◈ RANDOM PHOTO POOL SEED & CRON-BOT UI THEME
+    # ◆ RANDOM PHOTO POOL SEEDS
     # ==========================================
-    START_BANNER_FILE_ID = os.getenv("START_BANNER_FILE_ID", "").strip()
-    PICS = [
+    START_BANNER_FILE_ID: str = os.getenv("START_BANNER_FILE_ID", "").strip()
+    PICS: List[str] = [
         "https://ibb.co/VYSPzSDH",
         "https://ibb.co/rGTqCwBV",
         "https://ibb.co/r2QZ0T0q",
     ]
 
+    # ==========================================
+    # ◆ 100% ENGLISH + MONOCHROME UI TEMPLATES
+    # ==========================================
     MESSAGES = {
-        "START": (
-            "<b>↻ ʀᴇɪ ᴀᴜᴛᴏ-ᴘᴏsᴛɪɴɢ ᴇɴɢɪɴᴇ</b>\n\n"
-            "<blockquote>◈ ᴡᴇʟᴄᴏᴍᴇ {first}, 30-ᴅᴀʏ ᴍᴀɴʜᴡᴀ sᴄʀᴀᴘɪɴɢ, ʜᴅ ʙᴀɴɴᴇʀ "
-            "&amp; ᴀᴜᴛᴏ-sᴄʜᴇᴅᴜʟᴇᴅ ᴘᴏsᴛɪɴɢ ᴄᴏɴᴛʀᴏʟ ᴘᴀɴᴇʟ.</blockquote>"
-        ),
-        "ADD_URLS_PROMPT": (
-            "<b>›› ＋ ʙᴜʟᴋ ᴀᴅᴅ ᴛᴏ ǫᴜᴇᴜᴇ</b>\n\n"
-            "<blockquote>"
-            "◈ ᴘᴀsᴛᴇ 1 ᴛᴏ 30 ᴍᴀɴʜᴡᴀ ᴜʀʟs (ᴏɴᴇ ᴘᴇʀ ʟɪɴᴇ).\n"
-            "▸ ᴅᴜᴘʟɪᴄᴀᴛᴇs ᴀʀᴇ sᴋɪᴘᴘᴇᴅ ᴀᴜᴛᴏᴍᴀᴛɪᴄᴀʟʟʏ.\n"
-            "› ᴘᴅꜰs ᴀʀᴇ ᴅᴜᴍᴘᴇᴅ ᴛᴏ ᴅʙ ᴄʜᴀɴɴᴇʟ &amp; ǫᴜᴇᴜᴇᴅ ꜰᴏʀ ɪsᴛ sᴄʜᴇᴅᴜʟᴇ."
-            "</blockquote>"
-        ),
-        "SETTIME_PROMPT": (
-            "<b>›› ◈ sᴇᴛ ɪsᴛ ᴘᴏsᴛ sʟᴏᴛs (12-ʜᴏᴜʀ ᴀᴍ/ᴘᴍ)</b>\n\n"
-            "<blockquote>"
-            "◈ sᴇɴᴅ ᴛɪᴍᴇ sʟᴏᴛs sᴇᴘᴀʀᴀᴛᴇᴅ ʙʏ ᴄᴏᴍᴍᴀs.\n"
-            "▸ ᴇxᴀᴍᴘʟᴇ : <code>12:00 PM, 6:00 PM, 9:30 PM</code>\n"
-            "› 24-ʜᴏᴜʀ ꜰᴏʀᴍᴀᴛ ɪs ɴᴏᴛ ᴀʟʟᴏᴡᴇᴅ."
-            "</blockquote>"
+        "HOME": (
+            "<b>↻ ʀᴇɪ ᴘᴏsᴛɪɴɢ ʙᴏᴛ</b>\n\n"
+            "<blockquote>◆ WELCOME INSANE.AXBI, AUTOMATE YOUR MANHWA QUEUE, "
+            "CUSTOM BANNERS &amp; 30-DAY SCHEDULING WITH ZERO HEADACHE..</blockquote>"
         ),
         "PRIVATE_LOCK": (
-            "<b>✕ ᴘʀɪᴠᴀᴛᴇ ʙᴏᴛ — ᴀᴅᴍɪɴ ᴀᴄᴄᴇss ᴏɴʟʏ.</b>"
+            "<b>× ACCESS DENIED — AUTHORIZED ADMINS ONLY.</b>"
+        ),
+        "INPUT_TIMEOUT": (
+            "<b>× INPUT TIMED OUT</b>\n\n"
+            "<blockquote>▸ No response received within 5 minutes. "
+            "Returned to Home Menu automatically.</blockquote>"
         ),
     }
+
+    @classmethod
+    def validate(cls) -> None:
+        if not cls.BOT_TOKEN:
+            raise ValueError("BOT_TOKEN environment variable is missing.")
+        if not cls.DB_URL:
+            raise ValueError("DB_URL environment variable is missing.")
+        if not cls.OWNER_ID:
+            raise ValueError("OWNER_ID / USER_ID environment variable is missing.")

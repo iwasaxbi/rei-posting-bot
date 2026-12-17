@@ -1,118 +1,84 @@
-# Powered by @PROAXBI
-# Don't Remove Credit
-# Telegram Channel @PROAXBI
-
 import re
-from typing import Iterable
+from typing import Tuple
 
-# Explicit / adult keywords that trigger Telegram & iOS channel restrictions
-_EXPLICIT_WORDS = (
-    "sex",
-    "sexual",
-    "sexually",
-    "sexy",
-    "hentai",
-    "nude",
-    "nudes",
-    "nudity",
-    "naked",
-    "explicit",
-    "porn",
-    "pornhwa",
-    "pornography",
-    "pornographic",
-    "nsfw",
-    "smut",
-    "erotic",
-    "erotica",
-    "ecchi",
-    "incest",
-    "rape",
-    "raped",
-    "raping",
-    "milf",
-    "orgasm",
-    "orgy",
-    "bdsm",
-    "fetish",
-    "fuck",
-    "fucking",
-    "fucked",
-    "pussy",
-    "dick",
-    "cock",
-    "boobs",
-    "tits",
-    "nipples",
-    "vagina",
-    "penis",
-    "blowjob",
-    "handjob",
-    "cum",
-    "cumming",
-    "whore",
-    "slut",
-    "prostitute",
-    "prostitution",
-    "stripper",
-    "threesome",
-    "foursome",
-    "uncensored",
-)
+# ==========================================
+# ◆ ANTI-BAN KEYWORD CENSOR (TELEGRAM / iOS SAFE)
+# ==========================================
+# Matches explicit keywords with word boundaries so normal words
+# (e.g., "classic", "Sussex") are never accidentally altered.
+_EXPLICIT_PATTERNS = [
+    r"\buncensored\b",
+    r"\bhentai\b",
+    r"\bporn(?:o|ography|ographic)?\b",
+    r"\bsex(?:ual|ually|y|ed|ing|es)?\b",
+    r"\bnude(?:s|ity)?\b",
+    r"\bnaked\b",
+    r"\bexplicit\b",
+    r"\berotic(?:a|ism)?\b",
+    r"\bnsfw\b",
+    r"\badult\b",
+    r"\bincest\b",
+    r"\brap(?:e|ed|ing|ist)\b",
+    r"\bfuck(?:ed|ing|er|s)?\b",
+    r"\bcock(?:s)?\b",
+    r"\bdick(?:s)?\b",
+    r"\bpussy\b",
+    r"\bcum(?:ming|shot|s)?\b",
+    r"\bboob(?:s|ies)?\b",
+    r"\bbreast(?:s)?\b",
+    r"\bnipple(?:s)?\b",
+    r"\borgy\b",
+    r"\borgasm(?:s|ic)?\b",
+    r"\bbdsm\b",
+    r"\bfetish(?:es)?\b",
+    r"\bstripper(?:s)?\b",
+    r"\bprostitut(?:e|es|ion)\b",
+    r"\bwhore(?:s)?\b",
+    r"\bslut(?:s|ty)?\b",
+    r"\bmilf(?:s)?\b",
+    r"\bthreesome(?:s)?\b",
+    r"\bhandjob(?:s)?\b",
+    r"\bblowjob(?:s)?\b",
+    r"\banal\b",
+    r"\bvagina(?:l|s)?\b",
+    r"\bpenis(?:es)?\b",
+    r"\b18\+",
+]
 
-# Exact special tokens (non-word-boundary symbols like 18+ / R-18)
-_SPECIAL_PATTERNS = (
-    (re.compile(r"\b18\s*\+", re.IGNORECASE), "18*"),
-    (re.compile(r"\bR-?18\b", re.IGNORECASE), "R-1*"),
-    (re.compile(r"\bNC-?17\b", re.IGNORECASE), "NC-1*"),
-)
-
-# Single compiled regex sorted longest-first to avoid partial matches
-_WORD_REGEX = re.compile(
-    r"\b(" + "|".join(re.escape(w) for w in sorted(_EXPLICIT_WORDS, key=len, reverse=True)) + r")\b",
-    re.IGNORECASE,
-)
+_COMPILED_REGEX = re.compile("|".join(_EXPLICIT_PATTERNS), re.IGNORECASE)
+_VOWELS = set("aeiouAEIOU")
 
 
 def _mask_word(match: re.Match) -> str:
-    """Replaces interior vowel(s) or middle char with '*' while preserving original case."""
+    """Replaces vowels (or middle characters if no vowels) with '*' to stay Telegram/iOS safe."""
     word = match.group(0)
-    if len(word) <= 2:
-        return word[0] + "*"
-    if len(word) == 3:
-        return f"{word[0]}*{word[2]}"
+    if word == "18+":
+        return "18*"
 
-    # Mask vowels inside the word (excluding first and last char) for clean readability
     chars = list(word)
-    masked = False
-    for i in range(1, len(chars) - 1):
-        if chars[i].lower() in "aeiou":
-            chars[i] = "*"
-            masked = True
+    masked_any = False
 
-    if not masked:
-        mid = len(chars) // 2
-        chars[mid] = "*"
+    # Mask all vowels except the very first character (keeps title readable)
+    for idx in range(1, len(chars)):
+        if chars[idx] in _VOWELS:
+            chars[idx] = "*"
+            masked_any = True
+
+    # Fallback for consonant-only words (e.g., NSFW, BDSM)
+    if not masked_any and len(chars) > 1:
+        for idx in range(1, len(chars) - 1 if len(chars) > 2 else len(chars)):
+            chars[idx] = "*"
 
     return "".join(chars)
 
 
 def censor_text(text: str) -> str:
-    """
-    Censors explicit/adult keywords in titles, captions, and synopses
-    to prevent Telegram/iOS channel restrictions.
-    """
+    """Censors explicit keywords in any string while preserving readability and formatting."""
     if not text:
         return ""
-
-    cleaned = _WORD_REGEX.sub(_mask_word, str(text))
-    for pattern, replacement in _SPECIAL_PATTERNS:
-        cleaned = pattern.sub(replacement, cleaned)
-    return cleaned
+    return _COMPILED_REGEX.sub(_mask_word, str(text))
 
 
-def censor_genres(genres: Iterable[str]) -> list[str]:
-    """Censors explicit genre tags while preserving order."""
-    if not genres:
-        return []
-    return [censor_text(str(g).strip()) for g in genres if str(g).strip()]
+def censor_caption_fields(title: str, synopsis: str) -> Tuple[str, str]:
+    """Convenience helper to sanitize both title and synopsis before posting."""
+    return censor_text(title), censor_text(synopsis)

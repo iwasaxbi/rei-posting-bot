@@ -1,43 +1,29 @@
-# Powered by @PROAXBI
-# Don't Remove Credit
-# Telegram Channel @PROAXBI
-
 import asyncio
 import html
-import logging
-import random
-import re
-from datetime import datetime, timedelta, timezone
-from typing import Coroutine, Optional
-from urllib.parse import quote
+from typing import Coroutine, Dict, List, Optional
 
-import aiohttp
-from pyrogram import Client, enums, filters
-from pyrogram.errors import (
-    BadRequest,
-    FloodWait,
-    MessageIdInvalid,
-    MessageNotModified,
-    PeerIdInvalid,
-    UserIsBlocked,
-)
-from pyrogram.types import (
+from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.fsm.context import FSMContext
+from aiogram.types import (
+    CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputMediaPhoto,
     Message,
 )
 
-from config import Config
-from database.database import Seishiro
+from config import Config, LOGGER
+from database.database import db
+from Plugins.censor import censor_caption_fields
 
-logger = logging.getLogger(__name__)
-
-# IST Timezone (UTC+05:30) — zero external tzdata dependency
-IST = timezone(timedelta(hours=5, minutes=30))
+log = LOGGER(__name__)
 
 # Strong-reference registry to prevent GC from dropping fire-and-forget tasks
 background_tasks: set[asyncio.Task] = set()
+
+# Per-user 5-minute anti-freeze input timeout tasks
+_timeout_tasks: Dict[int, asyncio.Task] = {}
 
 
 def spawn_bg_task(coro: Coroutine) -> asyncio.Task:
@@ -49,85 +35,7 @@ def spawn_bg_task(coro: Coroutine) -> asyncio.Task:
 
 
 # ============================================================
-# AUTH FILTER & SHARED STATES (PRESERVED + UPGRADED)
-# ============================================================
-def admin_filter(filter, client, message):
-    u = getattr(message, "from_user", None)
-    if not u:
-        return False
-    return Seishiro.is_admin_sync(u.id)
-
-
-admin = filters.create(admin_filter)
-
-user_states = {}
-user_data = {}
-
-# Legacy States (Preserved)
-WAITING_RENAME_DB = "WAITING_RENAME_DB"
-WAITING_THUMBNAIL = "WAITING_THUMBNAIL"
-WAITING_WATERMARK = "WAITING_WATERMARK"
-WAITING_CHANNEL_ID = "WAITING_CHANNEL_ID"
-WAITING_DUMP_CHANNEL = "WAITING_DUMP_CHANNEL"
-WAITING_CHAPTER_INPUT = "WAITING_CHAPTER_INPUT"
-
-# New Cron-Clone UI States
-WAITING_BULK_URLS = "WAITING_BULK_URLS"
-WAITING_IST_TIMES = "WAITING_IST_TIMES"
-WAITING_POOL_PHOTOS = "WAITING_POOL_PHOTOS"
-WAITING_ADD_ADMIN = "WAITING_ADD_ADMIN"
-WAITING_RM_ADMIN = "WAITING_RM_ADMIN"
-
-
-# ============================================================
-# 12-HOUR AM/PM IST TIME UTILITIES (NO 24-HOUR FORMAT ALLOWED)
-# ============================================================
-_TIME_12H_RE = re.compile(r"^(1[0-2]|0?[1-9]):([0-5][0-9])\s*(AM|PM)$", re.IGNORECASE)
-
-
-def now_ist() -> datetime:
-    return datetime.now(IST)
-
-
-def format_ist_12h(dt: Optional[datetime] = None) -> str:
-    """Returns current or given datetime in strict 12-hour AM/PM IST (e.g. '2:30 PM')."""
-    target = dt.astimezone(IST) if dt else now_ist()
-    hour = target.hour % 12 or 12
-    ampm = "AM" if target.hour < 12 else "PM"
-    return f"{hour}:{target.minute:02d} {ampm}"
-
-
-def parse_12h_ist_times(raw_text: str) -> tuple[list[str], list[str]]:
-    """
-    Parses comma-separated 12-hour AM/PM IST slots.
-    Returns (valid_normalized_slots, invalid_tokens).
-    Strictly rejects 24-hour format (e.g. 13:00, 14:30, 00:00).
-    """
-    valid: list[str] = []
-    invalid: list[str] = []
-    seen: set[str] = set()
-
-    for token in (raw_text or "").split(","):
-        cleaned = token.strip()
-        if not cleaned:
-            continue
-        match = _TIME_12H_RE.match(cleaned)
-        if not match:
-            invalid.append(cleaned)
-            continue
-        hour = int(match.group(1))
-        minute = int(match.group(2))
-        ampm = match.group(3).upper()
-        normalized = f"{hour}:{minute:02d} {ampm}"
-        if normalized not in seen:
-            seen.add(normalized)
-            valid.append(normalized)
-
-    return valid, invalid
-
-
-# ============================================================
-# PYROGRAM-SAFE BUTTON BUILDER (CRON BOT BLUE/RED COMPATIBLE)
+# ◆ NATIVE COLORED INLINE BUTTON BUILDER (CRON BOT CLONE)
 # ============================================================
 def styled_btn(
     text: str,
@@ -135,67 +43,81 @@ def styled_btn(
     url: Optional[str] = None,
     style: Optional[str] = None,
 ) -> InlineKeyboardButton:
+    """
+    Telegram Bot API native colored button builder:
+    - style="primary" -> Blue
+    - style="success" -> Green
+    - style="danger"  -> Red
+    - style=None      -> Neutral
+    """
     kwargs = {"text": text}
     if callback_data is not None:
         kwargs["callback_data"] = callback_data
     if url is not None:
         kwargs["url"] = url
-
     if style in ("primary", "success", "danger"):
-        try:
-            return InlineKeyboardButton(**kwargs, style=style)
-        except TypeError:
-            pass
+        kwargs["style"] = style
     return InlineKeyboardButton(**kwargs)
 
 
 # ============================================================
-# SAFE MESSAGE WRAPPERS (ZERO-FLICKER & CASE-INSENSITIVE GUARD)
+# ◆ SAFE MESSAGE & CALLBACK WRAPPERS (ZERO-FLICKER)
 # ============================================================
-async def safe_delete_message(client: Client, chat_id: int, message_id: Optional[int]) -> bool:
+async def safe_answer(
+    callback: CallbackQuery,
+    text: Optional[str] = None,
+    show_alert: bool = False,
+) -> None:
+    """Instant callback acknowledgement to prevent infinite loading spinners."""
+    try:
+        await callback.answer(text=text, show_alert=show_alert)
+    except Exception:
+        pass
+
+
+async def safe_delete_message(bot: Bot, chat_id: int, message_id: Optional[int]) -> bool:
     if not message_id:
         return False
     try:
-        await client.delete_messages(chat_id=chat_id, message_ids=message_id)
+        await bot.delete_message(chat_id=chat_id, message_id=message_id)
         return True
-    except (BadRequest, MessageIdInvalid, UserIsBlocked, PeerIdInvalid):
+    except (TelegramBadRequest, TelegramForbiddenError):
         return False
     except Exception as e:
-        logger.debug(f"Delete ignored ({chat_id}/{message_id}): {e}")
+        log.warning(f"Unexpected delete error ({chat_id}/{message_id}): {e}")
         return False
 
 
 async def safe_edit_text(
-    client: Client,
+    bot: Bot,
     chat_id: int,
     message_id: int,
     text: str,
     reply_markup: Optional[InlineKeyboardMarkup] = None,
 ) -> bool:
     try:
-        await client.edit_message_text(
+        await bot.edit_message_text(
             chat_id=chat_id,
             message_id=message_id,
             text=text,
-            parse_mode=enums.ParseMode.HTML,
+            parse_mode="HTML",
             reply_markup=reply_markup,
             disable_web_page_preview=True,
         )
         return True
-    except MessageNotModified:
-        return True
-    except FloodWait as e:
-        await asyncio.sleep(int(getattr(e, "value", 2)) + 1)
+    except TelegramBadRequest as e:
+        if "not modified" in str(e).lower():
+            return True
         return False
-    except (BadRequest, MessageIdInvalid, UserIsBlocked, PeerIdInvalid):
+    except TelegramForbiddenError:
         return False
     except Exception as e:
-        logger.warning(f"Unexpected edit_text error ({chat_id}/{message_id}): {e}")
+        log.warning(f"Unexpected edit_text error ({chat_id}/{message_id}): {e}")
         return False
 
 
 async def safe_edit_caption(
-    client: Client,
+    bot: Bot,
     chat_id: int,
     message_id: int,
     caption: str,
@@ -203,28 +125,27 @@ async def safe_edit_caption(
 ) -> bool:
     """Fastest zero-flicker in-place edit when the banner photo stays the same."""
     try:
-        await client.edit_message_caption(
+        await bot.edit_message_caption(
             chat_id=chat_id,
             message_id=message_id,
             caption=caption,
-            parse_mode=enums.ParseMode.HTML,
+            parse_mode="HTML",
             reply_markup=reply_markup,
         )
         return True
-    except MessageNotModified:
-        return True
-    except FloodWait as e:
-        await asyncio.sleep(int(getattr(e, "value", 2)) + 1)
+    except TelegramBadRequest as e:
+        if "not modified" in str(e).lower():
+            return True
         return False
-    except (BadRequest, MessageIdInvalid, UserIsBlocked, PeerIdInvalid):
+    except TelegramForbiddenError:
         return False
     except Exception as e:
-        logger.warning(f"Unexpected edit_caption error ({chat_id}/{message_id}): {e}")
+        log.warning(f"Unexpected edit_caption error ({chat_id}/{message_id}): {e}")
         return False
 
 
 async def safe_edit_media(
-    client: Client,
+    bot: Bot,
     chat_id: int,
     message_id: int,
     photo: str,
@@ -233,31 +154,38 @@ async def safe_edit_media(
 ) -> bool:
     """Zero-flicker in-place photo swap (Random Photo Pool rotation)."""
     try:
-        media = InputMediaPhoto(media=photo, caption=caption, parse_mode=enums.ParseMode.HTML)
-        await client.edit_message_media(
+        media = InputMediaPhoto(media=photo, caption=caption, parse_mode="HTML")
+        await bot.edit_message_media(
             chat_id=chat_id,
             message_id=message_id,
             media=media,
             reply_markup=reply_markup,
         )
         return True
-    except MessageNotModified:
-        return True
-    except FloodWait as e:
-        await asyncio.sleep(int(getattr(e, "value", 2)) + 1)
+    except TelegramBadRequest as e:
+        if "not modified" in str(e).lower():
+            return True
         return False
-    except (BadRequest, MessageIdInvalid, UserIsBlocked, PeerIdInvalid):
+    except TelegramForbiddenError:
         return False
     except Exception as e:
-        logger.warning(f"Unexpected edit_media error ({chat_id}/{message_id}): {e}")
+        log.warning(f"Unexpected edit_media error ({chat_id}/{message_id}): {e}")
         return False
 
 
 # ============================================================
-# ANCHOR MENU UX (SEND-FIRST, BACKGROUND-DELETE — ZERO FLICKER)
+# ◆ ANCHOR MENU UX (SEND-FIRST, BACKGROUND-DELETE)
 # ============================================================
+def get_pool_photo(category: str = "START") -> Optional[str]:
+    return db.pick_random_photo(category)
+
+
+def should_rotate_media(category: str = "START") -> bool:
+    return len(db.get_pool_photos(category)) > 1
+
+
 async def _cleanup_and_track_bg(
-    client: Client,
+    bot: Bot,
     user_id: int,
     chat_id: int,
     new_msg_id: int,
@@ -265,18 +193,18 @@ async def _cleanup_and_track_bg(
     user_msg_id: Optional[int],
 ) -> None:
     try:
-        await Seishiro.set_last_menu_msg_id(user_id, new_msg_id)
+        await db.set_last_menu_msg_id(user_id, new_msg_id)
     except Exception as e:
-        logger.warning(f"Background set_last_menu_msg_id failed for {user_id}: {e}")
+        log.warning(f"Background set_last_menu_msg_id failed for {user_id}: {e}")
 
     if old_menu_id and old_menu_id != new_msg_id:
-        await safe_delete_message(client, chat_id, old_menu_id)
+        await safe_delete_message(bot, chat_id, old_menu_id)
     if user_msg_id:
-        await safe_delete_message(client, chat_id, user_msg_id)
+        await safe_delete_message(bot, chat_id, user_msg_id)
 
 
 async def send_anchor_menu(
-    client: Client,
+    bot: Bot,
     user_id: int,
     chat_id: int,
     text: str,
@@ -284,13 +212,13 @@ async def send_anchor_menu(
     user_msg_id: Optional[int] = None,
     photo: Optional[str] = None,
 ) -> Optional[Message]:
-    old_menu_id = Seishiro.get_last_menu_msg_id(user_id)
+    old_menu_id = db.get_last_menu_msg_id(user_id)
 
     if user_msg_id is None and old_menu_id:
         ok = (
-            await safe_edit_media(client, chat_id, old_menu_id, photo, text, reply_markup)
+            await safe_edit_media(bot, chat_id, old_menu_id, photo, text, reply_markup)
             if photo
-            else await safe_edit_text(client, chat_id, old_menu_id, text, reply_markup)
+            else await safe_edit_text(bot, chat_id, old_menu_id, text, reply_markup)
         )
         if ok:
             return None
@@ -299,40 +227,38 @@ async def send_anchor_menu(
         sent: Optional[Message] = None
         if photo:
             try:
-                sent = await client.send_photo(
+                sent = await bot.send_photo(
                     chat_id=chat_id,
                     photo=photo,
                     caption=text,
-                    parse_mode=enums.ParseMode.HTML,
+                    parse_mode="HTML",
                     reply_markup=reply_markup,
                 )
-            except BadRequest as photo_err:
-                logger.warning(f"Photo send failed, falling back to text: {photo_err}")
+            except TelegramBadRequest as photo_err:
+                log.warning(f"Photo send failed, falling back to text: {photo_err}")
 
         if sent is None:
-            sent = await client.send_message(
+            sent = await bot.send_message(
                 chat_id=chat_id,
                 text=text,
-                parse_mode=enums.ParseMode.HTML,
+                parse_mode="HTML",
                 reply_markup=reply_markup,
                 disable_web_page_preview=True,
             )
 
         spawn_bg_task(
             _cleanup_and_track_bg(
-                client, user_id, chat_id, sent.id, old_menu_id, user_msg_id
+                bot, user_id, chat_id, sent.message_id, old_menu_id, user_msg_id
             )
         )
         return sent
-    except (UserIsBlocked, PeerIdInvalid):
-        return None
     except Exception as e:
-        logger.error(f"Failed to send anchor menu to {user_id}: {e}")
+        log.error(f"Failed to send anchor menu to {user_id}: {e}")
         return None
 
 
 async def edit_or_anchor_menu(
-    client: Client,
+    bot: Bot,
     user_id: int,
     chat_id: int,
     text: str,
@@ -341,155 +267,273 @@ async def edit_or_anchor_menu(
     photo: Optional[str] = None,
     media_changed: bool = False,
 ) -> None:
-    target_id = message_id or Seishiro.get_last_menu_msg_id(user_id)
+    target_id = message_id or db.get_last_menu_msg_id(user_id)
     if target_id:
         if photo:
             if media_changed:
-                ok = await safe_edit_media(client, chat_id, target_id, photo, text, reply_markup)
+                ok = await safe_edit_media(bot, chat_id, target_id, photo, text, reply_markup)
             else:
-                ok = await safe_edit_caption(client, chat_id, target_id, text, reply_markup)
+                ok = await safe_edit_caption(bot, chat_id, target_id, text, reply_markup)
                 if not ok:
-                    ok = await safe_edit_media(client, chat_id, target_id, photo, text, reply_markup)
+                    ok = await safe_edit_media(bot, chat_id, target_id, photo, text, reply_markup)
         else:
-            ok = await safe_edit_text(client, chat_id, target_id, text, reply_markup)
+            ok = await safe_edit_text(bot, chat_id, target_id, text, reply_markup)
 
         if ok:
-            if Seishiro.get_last_menu_msg_id(user_id) != target_id:
-                spawn_bg_task(Seishiro.set_last_menu_msg_id(user_id, target_id))
+            if db.get_last_menu_msg_id(user_id) != target_id:
+                spawn_bg_task(db.set_last_menu_msg_id(user_id, target_id))
             return
 
-    await send_anchor_menu(client, user_id, chat_id, text, reply_markup, photo=photo)
+    await send_anchor_menu(bot, user_id, chat_id, text, reply_markup, photo=photo)
 
 
 # ============================================================
-# CORE-ONLY KEYBOARDS (EXACT CRON JOB BOT THEME)
+# ◆ ANTI-FREEZE 5-MINUTE INPUT TIMEOUT MANAGER
 # ============================================================
-def kb_home() -> InlineKeyboardMarkup:
+def cancel_input_timeout(user_id: int) -> None:
+    task = _timeout_tasks.pop(user_id, None)
+    if task and not task.done():
+        task.cancel()
+
+
+def start_input_timeout(
+    bot: Bot,
+    user_id: int,
+    chat_id: int,
+    state: FSMContext,
+    expected_state: str,
+    message_id: Optional[int] = None,
+) -> None:
+    """Auto-clears FSM state after 5 minutes so the bot never freezes on abandoned prompts."""
+    cancel_input_timeout(user_id)
+
+    async def _watcher() -> None:
+        try:
+            await asyncio.sleep(Config.STATE_TIMEOUT_SECONDS)
+            current = await state.get_state()
+            if current == expected_state:
+                await state.clear()
+                paused = await db.is_scheduler_paused()
+                await edit_or_anchor_menu(
+                    bot=bot,
+                    user_id=user_id,
+                    chat_id=chat_id,
+                    text=Config.MESSAGES["INPUT_TIMEOUT"],
+                    reply_markup=kb_home(scheduler_active=not paused),
+                    message_id=message_id,
+                    photo=get_pool_photo("START"),
+                    media_changed=should_rotate_media("START"),
+                )
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            log.warning(f"Input timeout watcher error for {user_id}: {e}")
+        finally:
+            _timeout_tasks.pop(user_id, None)
+
+    _timeout_tasks[user_id] = spawn_bg_task(_watcher())
+
+
+# ============================================================
+# ◆ MENU KEYBOARDS (STRICT BLUE / GREEN / RED THEME)
+# ============================================================
+def kb_home(scheduler_active: bool) -> InlineKeyboardMarkup:
+    sched_style = "success" if scheduler_active else "danger"
     return InlineKeyboardMarkup(
-        [
+        inline_keyboard=[
             [
-                styled_btn("＋ ᴀᴅᴅ ᴛᴏ ǫᴜᴇᴜᴇ", callback_data="rei:add_queue", style="primary"),
-                styled_btn("◈ ǫᴜᴇᴜᴇ", callback_data="rei:queue", style="primary"),
+                styled_btn("+ ADD MANHWA", callback_data="add_manhwa", style="primary"),
+                styled_btn("◆ POST QUEUE", callback_data="queue:0", style="primary"),
             ],
             [
-                styled_btn("✦ sᴄʜᴇᴅᴜʟᴇ (ɪsᴛ)", callback_data="rei:schedule", style="primary"),
-                styled_btn("↻ sᴛᴀᴛᴜs", callback_data="rei:status", style="primary"),
+                styled_btn("↻ SCHEDULER", callback_data="scheduler_menu", style=sched_style),
+                styled_btn("↻ ONGOING TRACKER", callback_data="ongoing_menu", style="primary"),
             ],
             [
-                styled_btn("✦ sᴇᴛᴛɪɴɢs", callback_data="rei:settings", style="danger"),
+                styled_btn("✦ SETTINGS", callback_data="settings_menu", style="danger"),
             ],
         ]
     )
 
 
-def kb_queue_panel(has_items: bool = False) -> InlineKeyboardMarkup:
-    rows = [
-        [styled_btn("＋ ʙᴜʟᴋ ᴀᴅᴅ ᴜʀʟs", callback_data="rei:add_queue", style="primary")]
-    ]
-    if has_items:
-        rows.append(
-            [styled_btn("✕ ᴄʟᴇᴀʀ ǫᴜᴇᴜᴇ", callback_data="rei:clear_queue", style="danger")]
-        )
-    rows.append([styled_btn("◂ ʜᴏᴍᴇ", callback_data="rei:home")])
-    return InlineKeyboardMarkup(rows)
+def kb_cancel(back_callback: str = "home") -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [styled_btn("× CANCEL", callback_data=back_callback, style="danger")]
+        ]
+    )
 
 
-def kb_schedule_panel(is_paused: bool) -> InlineKeyboardMarkup:
+def kb_scheduler(scheduler_active: bool, has_slots: bool) -> InlineKeyboardMarkup:
     toggle_btn = (
-        styled_btn("✓ ʀᴇsᴜᴍᴇ sᴄʜᴇᴅᴜʟᴇʀ", callback_data="rei:toggle_pause", style="primary")
-        if is_paused
-        else styled_btn("✕ ᴘᴀᴜsᴇ sᴄʜᴇᴅᴜʟᴇʀ", callback_data="rei:toggle_pause", style="danger")
+        styled_btn("⏸ PAUSE SCHEDULER", callback_data="sched_toggle", style="danger")
+        if scheduler_active
+        else styled_btn("▶ START SCHEDULER", callback_data="sched_toggle", style="success")
     )
-    return InlineKeyboardMarkup(
-        [
-            [styled_btn("＋ sᴇᴛ ɪsᴛ ᴛɪᴍᴇs", callback_data="rei:set_times", style="primary")],
-            [toggle_btn],
-            [styled_btn("◂ ʜᴏᴍᴇ", callback_data="rei:home")],
-        ]
-    )
+    rows = [[toggle_btn]]
+    slot_row = [styled_btn("+ ADD TIME SLOT", callback_data="slot_pick_hr", style="primary")]
+    if has_slots:
+        slot_row.append(styled_btn("× REMOVE SLOT", callback_data="slot_rem_menu", style="danger"))
+    rows.append(slot_row)
+    rows.append([styled_btn("⬅ BACK", callback_data="home", style="danger")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def kb_status_panel() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
+def kb_pick_hour() -> InlineKeyboardMarkup:
+    """Step 1 of 12-Hour AM/PM IST Picker: Hours 1 to 12."""
+    rows = []
+    for start in (1, 5, 9):
+        rows.append(
             [
-                styled_btn("↻ ʀᴇꜰʀᴇsʜ", callback_data="rei:status", style="primary"),
-                styled_btn("◂ ʜᴏᴍᴇ", callback_data="rei:home"),
+                styled_btn(str(h), callback_data=f"slot_hr:{h}", style="primary")
+                for h in range(start, start + 4)
             ]
+        )
+    rows.append([styled_btn("× CANCEL", callback_data="scheduler_menu", style="danger")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kb_pick_minute(hour: int) -> InlineKeyboardMarkup:
+    """Step 2 of 12-Hour AM/PM IST Picker: :00, :15, :30, :45."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                styled_btn(f"{hour}:00", callback_data=f"slot_min:{hour}:00", style="primary"),
+                styled_btn(f"{hour}:15", callback_data=f"slot_min:{hour}:15", style="primary"),
+                styled_btn(f"{hour}:30", callback_data=f"slot_min:{hour}:30", style="primary"),
+                styled_btn(f"{hour}:45", callback_data=f"slot_min:{hour}:45", style="primary"),
+            ],
+            [styled_btn("⬅ BACK", callback_data="slot_pick_hr", style="danger")],
         ]
     )
 
 
-def kb_settings_main() -> InlineKeyboardMarkup:
+def kb_pick_ampm(hour: int, minute: str) -> InlineKeyboardMarkup:
+    """Step 3 of 12-Hour AM/PM IST Picker: AM or PM (IST)."""
     return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                styled_btn(f"{hour}:{minute} AM", callback_data=f"slot_save:{hour}:{minute}:AM", style="success"),
+                styled_btn(f"{hour}:{minute} PM", callback_data=f"slot_save:{hour}:{minute}:PM", style="success"),
+            ],
+            [styled_btn("⬅ BACK", callback_data=f"slot_hr:{hour}", style="danger")],
+        ]
+    )
+
+
+def kb_remove_slot(slots: List[str]) -> InlineKeyboardMarkup:
+    rows = [
+        [styled_btn(f"× {slot} IST", callback_data=f"slot_del:{slot}", style="danger")]
+        for slot in slots
+    ]
+    rows.append([styled_btn("⬅ BACK", callback_data="scheduler_menu", style="danger")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kb_queue_list(
+    items: List[dict], page: int, total: int, per_page: int = 8
+) -> InlineKeyboardMarkup:
+    rows = []
+    for item in items:
+        doc_id = str(item["_id"])
+        title = (item.get("title") or item.get("manga_link", "Untitled"))[:28]
+        glyph = "◆" if item.get("ready_to_post") else "↻"
+        rows.append([styled_btn(f"{glyph} {title}", callback_data=f"qcard:{doc_id}:{page}", style="primary")])
+
+    nav = []
+    if page > 0:
+        nav.append(styled_btn("« PREV", callback_data=f"queue:{page - 1}", style="primary"))
+    if (page + 1) * per_page < total:
+        nav.append(styled_btn("NEXT »", callback_data=f"queue:{page + 1}", style="primary"))
+    if nav:
+        rows.append(nav)
+
+    rows.append(
         [
+            styled_btn("+ ADD MANHWA", callback_data="add_manhwa", style="primary"),
+            styled_btn("⬅ BACK", callback_data="home", style="danger"),
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kb_queue_card(doc_id: str, page: int = 0) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
             [
-                styled_btn("◈ ᴘʜᴏᴛᴏ ᴘᴏᴏʟs", callback_data="rei:photos", style="primary"),
-                styled_btn("◈ ᴄʜᴀɴɴᴇʟs", callback_data="rei:channels", style="primary"),
+                styled_btn("+ SET CUSTOM BANNER", callback_data=f"qbanner:{doc_id}:{page}", style="primary"),
+                styled_btn("◆ PREVIEW POST", callback_data=f"qprev:{doc_id}:{page}", style="primary"),
             ],
             [
-                styled_btn("◈ ᴀᴅᴍɪɴs", callback_data="rei:admins", style="primary"),
-                styled_btn("◂ ʜᴏᴍᴇ", callback_data="rei:home"),
+                styled_btn("▶ POST NOW", callback_data=f"qpost:{doc_id}:{page}", style="success"),
+                styled_btn("× REMOVE", callback_data=f"qdel:{doc_id}:{page}", style="danger"),
+            ],
+            [
+                styled_btn("⬅ BACK", callback_data=f"queue:{page}", style="danger"),
             ],
         ]
     )
 
 
-def kb_photos_panel() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
+def kb_ongoing_list(items: List[dict]) -> InlineKeyboardMarkup:
+    rows = []
+    for item in items[:10]:
+        mid = str(item["_id"])
+        title = (item.get("title") or mid)[:24]
+        ch = item.get("last_chapter", "?")
+        rows.append(
+            [
+                styled_btn(f"↻ {title} (Ch.{ch})", callback_data=f"ong_chk:{mid}", style="primary"),
+                styled_btn("× STOP", callback_data=f"ong_stop:{mid}", style="danger"),
+            ]
+        )
+    rows.append(
         [
-            [
-                styled_btn("＋ ᴀᴅᴅ sᴛᴀʀᴛ", callback_data="rei:pool_add:START", style="primary"),
-                styled_btn("✕ ᴄʟᴇᴀʀ sᴛᴀʀᴛ", callback_data="rei:pool_clear:START", style="danger"),
-            ],
-            [
-                styled_btn("＋ ᴀᴅᴅ sᴇᴛᴛɪɴɢs", callback_data="rei:pool_add:SETTINGS", style="primary"),
-                styled_btn("✕ ᴄʟᴇᴀʀ sᴇᴛᴛɪɴɢs", callback_data="rei:pool_clear:SETTINGS", style="danger"),
-            ],
-            [styled_btn("◂ ʙᴀᴄᴋ", callback_data="rei:settings")],
+            styled_btn("↻ CHECK ALL NOW", callback_data="ong_check_all", style="success"),
+            styled_btn("⬅ BACK", callback_data="home", style="danger"),
         ]
     )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def kb_pool_upload_done() -> InlineKeyboardMarkup:
+def kb_settings() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        [[styled_btn("✓ ᴅᴏɴᴇ", callback_data="rei:photos", style="primary")]]
-    )
-
-
-def kb_admins_panel() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
+        inline_keyboard=[
             [
-                styled_btn("＋ ᴀᴅᴅ ᴀᴅᴍɪɴ", callback_data="rei:add_admin", style="primary"),
-                styled_btn("✕ ʀᴇᴍᴏᴠᴇ ᴀᴅᴍɪɴ", callback_data="rei:rm_admin", style="danger"),
+                styled_btn("✦ MAIN CHANNEL", callback_data="set_ch:main", style="primary"),
+                styled_btn("✦ UPDATES CHANNEL", callback_data="set_ch:updates", style="primary"),
             ],
-            [styled_btn("◂ ʙᴀᴄᴋ", callback_data="rei:settings")],
+            [
+                styled_btn("✦ PRIVATE DB CHANNEL", callback_data="set_ch:db", style="primary"),
+                styled_btn("✦ LOG CHANNEL", callback_data="set_ch:log", style="primary"),
+            ],
+            [
+                styled_btn("✦ REDIRECT BASE URL", callback_data="set_redirect_url", style="primary"),
+                styled_btn("+ PHOTO POOL", callback_data="pool_menu", style="primary"),
+            ],
+            [
+                styled_btn("⬅ BACK", callback_data="home", style="danger"),
+            ],
         ]
-    )
-
-
-def kb_cancel(back_cb: str = "rei:home") -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [[styled_btn("✕ ᴄᴀɴᴄᴇʟ", callback_data=back_cb, style="danger")]]
     )
 
 
 # ============================================================
-# EXACT MAIN CHANNEL POST CAPTION & INLINE BUTTON LAYOUT
+# ◆ EXACT MAIN CHANNEL POST CAPTION & READ NOW BUTTON
 # ============================================================
-def build_main_channel_caption(
+def format_main_post_caption(
     title: str,
     manga_type: str,
     chapters: str,
     status: str,
     synopsis: str,
 ) -> str:
-    safe_title = html.escape(str(title or "Unknown").strip())
-    safe_type = html.escape(str(manga_type or "Manhwa").strip())
-    safe_chapters = html.escape(str(chapters or "Ongoing").strip())
-    safe_status = html.escape(str(status or "Ongoing").strip())
-    safe_synopsis = html.escape(str(synopsis or "No synopsis available.").strip())
+    safe_title, safe_synopsis = censor_caption_fields(title, synopsis)
+    safe_title = html.escape(safe_title or "Untitled")
+    safe_type = html.escape(manga_type or "Manhwa")
+    safe_chapters = html.escape(str(chapters or "Ongoing"))
+    safe_status = html.escape(status or "Ongoing")
+    safe_synopsis = html.escape((safe_synopsis or "No synopsis available.")[:650])
 
     return (
         f"<blockquote><b>{safe_title}</b></blockquote>\n\n"
@@ -497,149 +541,14 @@ def build_main_channel_caption(
         f"›› <b>ᴄʜᴀᴘᴛᴇʀs:</b> <i>{safe_chapters}</i>\n"
         f"›› <b>sᴛᴀᴛᴜs:</b> <i>{safe_status}</i>\n\n"
         f"<blockquote expandable><i>{safe_synopsis}</i></blockquote>\n\n"
-        f'<blockquote><a href="{Config.MAIN_CHANNEL_URL}">» ᴘᴏᴡᴇʀᴇᴅ ʙʏ: ᴍᴀɴʜᴡᴀ ꜰʟɪx</a></blockquote>'
+        f'<blockquote><a href="{Config.MAIN_CHANNEL_URL}">» ᴘᴏᴡᴇʀᴇᴅ ʙʏ: {Config.CHANNEL_BRAND_NAME.lower()}</a></blockquote>'
     )
 
 
-def kb_main_channel_post(start_param: str) -> InlineKeyboardMarkup:
-    url = Config.build_read_url(start_param)
-    return InlineKeyboardMarkup([[InlineKeyboardButton("READ NOW ‼️", url=url)]])
-
-
-# ============================================================
-# LEGACY HELPERS (PRESERVED FOR ZERO BREAKAGE)
-# ============================================================
-def get_styled_text(text: str) -> str:
-    return f"<blockquote><i>{text}</i></blockquote>"
-
-
-async def check_ban(user_id):
-    return await Seishiro.is_user_banned(user_id)
-
-
-def get_random_pic():
-    pooled = Seishiro.pick_random_photo("START")
-    if pooled:
-        return pooled
-    if hasattr(Config, "PICS") and Config.PICS:
-        return random.choice(Config.PICS)
-    return "https://ibb.co/mVkSySr7"
-
-
-async def edit_msg_with_pic(message, text, buttons, pic_url=None):
-    pic = pic_url or (message.photo.file_id if message.photo else get_random_pic())
-    try:
-        if message.photo:
-            await message.edit_media(
-                media=InputMediaPhoto(media=pic, caption=text, parse_mode=enums.ParseMode.HTML),
-                reply_markup=buttons,
-            )
-        else:
-            await message.delete()
-            await message.reply_photo(
-                photo=pic,
-                caption=text,
-                reply_markup=buttons,
-                parse_mode=enums.ParseMode.HTML,
-            )
-    except Exception as e:
-        logger.debug(f"Media state modification failed, replacing message frame: {e}")
-        try:
-            await message.delete()
-            await message.reply_photo(
-                pic, caption=text, reply_markup=buttons, parse_mode=enums.ParseMode.HTML
-            )
-        except Exception as err:
-            logger.error(f"Failed infrastructure frame deployment: {err}")
-
-
-async def edit_msg_with_cover(message, text, buttons, cover_url=None):
-    pic = cover_url or get_random_pic()
-    try:
-        if message.photo:
-            await message.edit_media(
-                media=InputMediaPhoto(media=pic, caption=text, parse_mode=enums.ParseMode.HTML),
-                reply_markup=buttons,
-            )
-        else:
-            await message.delete()
-            await message.reply_photo(
-                photo=pic,
-                caption=text,
-                reply_markup=buttons,
-                parse_mode=enums.ParseMode.HTML,
-            )
-    except Exception as e:
-        logger.debug(f"Cover media state modification failed: {e}")
-        try:
-            await message.delete()
-            await message.reply_photo(
-                pic, caption=text, reply_markup=buttons, parse_mode=enums.ParseMode.HTML
-            )
-        except Exception as err:
-            logger.error(f"Failed infrastructure cover frame deployment: {err}")
-
-
-async def check_fsub(client, user_id):
-    try:
-        fsub_channels = await Seishiro.get_fsub_channels()
-        if not fsub_channels:
-            return []
-
-        missing = []
-        for cid in fsub_channels:
-            mode = await Seishiro.get_channel_mode(cid)
-            if mode != "on":
-                continue
-
-            try:
-                await client.get_chat_member(cid, user_id)
-            except Exception:
-                try:
-                    chat = await client.get_chat(cid)
-                    if chat.username:
-                        link = f"https://t.me/{chat.username}"
-                    else:
-                        invite = await client.create_chat_invite_link(cid, member_limit=1)
-                        link = invite.invite_link
-
-                    missing.append({"title": chat.title, "url": link})
-                except Exception as e:
-                    logger.error(f"FSub structural verification failure for {cid}: {e}")
-                    continue
-
-        return missing
-    except Exception as e:
-        logger.error(f"Global FSub structural check broken: {e}")
-        return []
-
-
-async def check_share_gate(user_id):
-    try:
-        return await Seishiro.is_user_unlocked(user_id)
-    except Exception as e:
-        logger.error(f"Share gate check failed for {user_id}: {e}")
-        return True
-
-
-async def get_paywall_link(bot_username: str, payload: str) -> str:
-    target_url = f"https://t.me/{bot_username}?start=verify_{payload}"
-    shortened_url = target_url
-
-    if Config.SHORTX_API:
-        try:
-            api_url = f"https://shortxlinks.com/api?api={Config.SHORTX_API}&url={quote(target_url)}&format=text"
-            async with aiohttp.ClientSession() as session:
-                async with session.get(api_url, timeout=10) as response:
-                    if response.status == 200:
-                        text_resp = (await response.text()).strip()
-                        if text_resp.startswith("http"):
-                            shortened_url = text_resp
-        except Exception as e:
-            logger.error(f"Ad-Shortener API rotation failed: {e}")
-
-    if Config.VERCEL_SHIELD_URL and shortened_url != target_url:
-        base_shield = Config.VERCEL_SHIELD_URL.rstrip("/")
-        return f"{base_shield}/?r={quote(shortened_url)}"
-
-    return shortened_url
+def kb_read_now(start_param: str, redirect_override: str = "") -> InlineKeyboardMarkup:
+    url = Config.build_read_url(start_param, redirect_override=redirect_override)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [styled_btn("READ NOW ‼️", url=url, style="primary")]
+        ]
+    )
