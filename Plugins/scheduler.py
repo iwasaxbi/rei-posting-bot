@@ -1,7 +1,7 @@
 import asyncio
 import html
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
@@ -112,7 +112,7 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
     if not sent:
         await _notify_log(
             bot,
-            f"<b>× PUBLISH FAILED</b>\n<blockquote>▸ Title: {html.escape(title)}</blockquote>",
+            f"<b>✕ ᴘᴜʙʟɪsʜ ғᴀɪʟᴇᴅ</b>\n<blockquote>▸ Title: {html.escape(title)}</blockquote>",
         )
         return False
 
@@ -133,7 +133,7 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
 
     await _notify_log(
         bot,
-        f"<b>▶ PUBLISHED TO MAIN CHANNEL</b>\n"
+        f"<b>▶ ᴘᴜʙʟɪsʜᴇᴅ ᴛᴏ ᴍᴀɪɴ ᴄʜᴀɴɴᴇʟ</b>\n"
         f"<blockquote>▸ Title: {html.escape(title)}\n▸ ID: <code>{html.escape(manga_id)}</code></blockquote>",
     )
     return True
@@ -167,7 +167,7 @@ async def _pdf_dumper_loop(bot: Bot) -> None:
                     log.warning(f"Dumper scrape failed for {manga_link}: {res.get('error')}")
                     await _notify_log(
                         bot,
-                        f"<b>× SCRAPE FAILED</b>\n<blockquote>▸ URL: <code>{html.escape(manga_link)}</code>\n"
+                        f"<b>✕ sᴄʀᴀᴘᴇ ғᴀɪʟᴇᴅ</b>\n<blockquote>▸ URL: <code>{html.escape(manga_link)}</code>\n"
                         f"▸ Error: {html.escape(str(res.get('error', 'Unknown')))}</blockquote>",
                     )
                     await asyncio.sleep(20)
@@ -328,7 +328,7 @@ async def _post_chapter_update(
     text = (
         f"<blockquote><b>{safe_title}</b></blockquote>\n\n"
         f"›› <b>ᴜᴘᴅᴀᴛᴇ:</b> <i>{html.escape(ch_label)} Updated</i>\n\n"
-        f'<blockquote><a href="{Config.MAIN_CHANNEL_URL}">» ᴘᴏᴡᴇʀᴇᴅ ʙʏ: {Config.CHANNEL_BRAND_NAME.lower()}</a></blockquote>'
+        f'<blockquote><a href="{Config.MAIN_CHANNEL_URL}">» ᴘᴏᴡᴇʀᴇᴅ ʙʏ: ᴍᴀɴʜᴡᴀ ꜰʟɪx</a></blockquote>'
     )
     redir = await db.get_redirect_base_url()
     start_param = f"{manga_id}_ch{latest_ch}"

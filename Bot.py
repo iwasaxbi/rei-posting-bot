@@ -5,7 +5,6 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import BotCommand, BotCommandScopeDefault
 
 try:
     from dotenv import load_dotenv
@@ -15,10 +14,11 @@ except ImportError:
 
 from config import Config, LOGGER
 from database.database import db
+from Plugins.commands_menu import commands_router, sync_bot_commands
+from Plugins.commands_menu import commands_router, sync_bot_commands
+from Plugins.commands_menu import commands_router, sync_bot_commands
 from Plugins.menus import router as menus_router
-from Plugins.scheduler import start_background_engines, stop_background_engines
-
-log = LOGGER("Bot")
+from Plugins.scheduler import start_background_engines, stop_background_engineslog = LOGGER("Bot")
 
 
 # ============================================================
@@ -51,6 +51,7 @@ async def main() -> None:
         default=DefaultBotProperties(parse_mode=ParseMode.HTML),
     )
     dp = Dispatcher(storage=MemoryStorage())
+    dp.include_router(commands_router)
     dp.include_router(menus_router)
 
     web_runner = await _start_web_server()
@@ -60,12 +61,9 @@ async def main() -> None:
         await db.create_indexes()
         await db.warm_cache()
 
-        # 2. Register clean menu command
+        # 2. Sync role-based Telegram command menus (Users vs Admins)
         with contextlib.suppress(Exception):
-            await bot.set_my_commands(
-                [BotCommand(command="start", description="Open Rei Posting Control Panel")],
-                scope=BotCommandScopeDefault(),
-            )
+            await sync_bot_commands(bot)
 
         # 3. Drop stale updates & start all 3 autopilot background engines
         await bot.delete_webhook(drop_pending_updates=True)

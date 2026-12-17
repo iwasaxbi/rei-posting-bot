@@ -4,10 +4,13 @@ from typing import Any, Dict, List, Optional
 
 import motor.motor_asyncio
 from bson import ObjectId
+from pymongo import ReturnDocument
 
 from config import Config, LOGGER
 
 log = LOGGER(__name__)
+
+POOL_CATEGORIES = ("START", "QUEUE", "SETTINGS")
 
 
 class Database:
@@ -30,7 +33,7 @@ class Database:
         # RAM caches (0ms UI reads, zero-flicker anchor tracking)
         self._admins_cache: set[int] = {Config.OWNER_ID} if Config.OWNER_ID else set()
         self._last_menu_msg_ids: Dict[int, Optional[int]] = {}
-        self._photo_pools: Dict[str, List[str]] = {"START": [], "SETTINGS": []}
+        self._photo_pools: Dict[str, List[str]] = {cat: [] for cat in POOL_CATEGORIES}
         self._last_picked_photo: Dict[str, Optional[str]] = {}
 
     # ==========================================
@@ -41,7 +44,9 @@ class Database:
             await self.post_queue.create_index([("added_at", 1)])
             await self.post_queue.create_index([("manga_link", 1)])
             await self.ongoing_tracker.create_index([("status", 1)])
-            await self.manga_chapters.create_index([("manga_id", 1), ("chapter_num", 1)], unique=True)
+            await self.manga_chapters.create_index(
+                [("manga_id", 1), ("chapter_num", 1)], unique=True
+            )
         except Exception as e:
             log.warning(f"Index creation warning: {e}")
 
@@ -59,7 +64,7 @@ class Database:
             if isinstance(uid, int) and doc.get("last_menu_msg_id"):
                 self._last_menu_msg_ids[uid] = doc["last_menu_msg_id"]
 
-        self._photo_pools = {"START": [], "SETTINGS": []}
+        self._photo_pools = {cat: [] for cat in POOL_CATEGORIES}
         self._last_picked_photo.clear()
         async for doc in self.photo_pools_col.find({}):
             cat = str(doc.get("_id", "")).upper()
@@ -76,6 +81,7 @@ class Database:
         log.info(
             f"RAM Cache Ready | Admins: {len(self._admins_cache)} | "
             f"Photo Pools: START={len(self._photo_pools['START'])}, "
+            f"QUEUE={len(self._photo_pools['QUEUE'])}, "
             f"SETTINGS={len(self._photo_pools['SETTINGS'])}"
         )
 
@@ -127,6 +133,9 @@ class Database:
     def get_pool_photos(self, category: str = "START") -> List[str]:
         return list(self._photo_pools.get(category.upper(), []))
 
+    def get_pool_counts(self) -> Dict[str, int]:
+        return {cat: len(self._photo_pools.get(cat, [])) for cat in POOL_CATEGORIES}
+
     def pick_random_photo(self, category: str = "START") -> Optional[str]:
         """0ms RAM lookup; avoids back-to-back repeats when pool has 2+ photos."""
         cat = category.upper()
@@ -144,7 +153,8 @@ class Database:
 
     async def add_pool_photo(self, category: str, file_id: str) -> int:
         cat = category.upper()
-        self._photo_pools.setdefault(cat, [])
+        if cat not in self._photo_pools:
+            self._photo_pools[cat] = []
         if file_id not in self._photo_pools[cat]:
             self._photo_pools[cat].append(file_id)
         await self.photo_pools_col.update_one(
@@ -258,7 +268,7 @@ class Database:
             {"_id": "manga_seq"},
             {"$inc": {"seq": 1}},
             upsert=True,
-            return_document=True,
+            return_document=ReturnDocument.AFTER,
         )
         seq = doc.get("seq", 1) + 100
         return f"m_{seq}"
@@ -335,7 +345,9 @@ class Database:
             {"ready_to_post": False}, sort=[("added_at", 1)]
         )
 
-    async def get_queue_page(self, page: int = 0, per_page: int = 8) -> tuple[List[Dict[str, Any]], int]:
+    async def get_queue_page(
+        self, page: int = 0, per_page: int = 8
+    ) -> tuple[List[Dict[str, Any]], int]:
         total = await self.post_queue.count_documents({})
         cursor = (
             self.post_queue.find({})

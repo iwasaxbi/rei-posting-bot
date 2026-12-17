@@ -1,5 +1,6 @@
 import asyncio
 import gc
+import html
 import os
 import re
 import shutil
@@ -17,6 +18,7 @@ from PIL import Image
 
 from config import Config, LOGGER
 from database.database import db
+from Plugins.censor import censor_text
 from Plugins.scraper import chapter_sort_key, scrape_chapter_images
 
 log = LOGGER(__name__)
@@ -45,12 +47,23 @@ _DEFAULT_HEADERS = {
 
 # Keep concurrency modest for Render 512 MB RAM safety
 _MAX_IMAGE_CONCURRENCY = 5
+_PDF_BRAND_HANDLE = "@ManhwaFlixHub"
 
 
 def _sanitize_filename(name: str) -> str:
     cleaned = re.sub(r'[\\/*?:"<>|]', "", str(name or "Manga")).strip()
     cleaned = re.sub(r"\s+", " ", cleaned)
     return (cleaned[:90] or "Manga").strip()
+
+
+def format_pdf_caption(title: str, chapter_num: str) -> str:
+    """Formats the exact censored double-blockquote PDF caption for the DB Channel."""
+    safe_title = html.escape(censor_text(title))
+    safe_ch = html.escape(str(chapter_num))
+    return (
+        f"<blockquote>CH {safe_ch} {safe_title}</blockquote>\n\n"
+        f"<blockquote>{_PDF_BRAND_HANDLE}</blockquote>"
+    )
 
 
 def _normalize_image_to_jpeg(raw_bytes: bytes, quality: int = 85) -> Optional[bytes]:
@@ -101,7 +114,9 @@ async def _fetch_image_bytes(
 ) -> Optional[bytes]:
     """Downloads a single page image with aiohttp and curl_cffi fallback."""
     try:
-        async with a_session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=25)) as resp:
+        async with a_session.get(
+            url, headers=headers, timeout=aiohttp.ClientTimeout(total=25)
+        ) as resp:
             if resp.status == 200:
                 data = await resp.read()
                 if 0 < len(data) <= Config.MAX_IMAGE_SIZE:
@@ -178,12 +193,7 @@ async def download_and_build_chapter_pdf(
         log.warning(f"All image downloads failed for {manga_title} Ch.{chapter_num}")
         return None
 
-    safe_name = _sanitize_filename(
-        Config.DEFAULT_FILENAME_FORMAT.format(
-            chapter=chapter_num,
-            manga_name=manga_title,
-        )
-    )
+    safe_name = _sanitize_filename(f"Chapter {chapter_num} {manga_title}")
     pdf_path = work_dir / f"{safe_name}.pdf"
 
     ok = await asyncio.to_thread(_build_pdf_sync, ordered_paths, str(pdf_path))
@@ -277,7 +287,7 @@ async def dump_manga_chapters(
             if not pdf_path:
                 continue
 
-            caption = f"<b>{title}</b> — Chapter {ch_num}\n<code>{manga_id}</code>"
+            caption = format_pdf_caption(title=title, chapter_num=ch_num)
             msg_id = await upload_pdf_to_db_channel(
                 bot=bot,
                 db_channel_id=db_channel_id,

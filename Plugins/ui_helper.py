@@ -1,12 +1,11 @@
 import asyncio
 import html
-from typing import Coroutine, Dict, List, Optional
+import math
+from typing import Any, Coroutine, Dict, List, Optional
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
-from aiogram.fsm.context import FSMContext
 from aiogram.types import (
-    CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputMediaPhoto,
@@ -22,9 +21,6 @@ log = LOGGER(__name__)
 # Strong-reference registry to prevent GC from dropping fire-and-forget tasks
 background_tasks: set[asyncio.Task] = set()
 
-# Per-user 5-minute anti-freeze input timeout tasks
-_timeout_tasks: Dict[int, asyncio.Task] = {}
-
 
 def spawn_bg_task(coro: Coroutine) -> asyncio.Task:
     """Create a background task with a strong reference until completion."""
@@ -35,7 +31,7 @@ def spawn_bg_task(coro: Coroutine) -> asyncio.Task:
 
 
 # ============================================================
-# ◆ NATIVE COLORED INLINE BUTTON BUILDER (CRON BOT CLONE)
+# ◆ NATIVE COLORED INLINE BUTTON BUILDER (CRON JOB BOT STYLE)
 # ============================================================
 def styled_btn(
     text: str,
@@ -44,13 +40,10 @@ def styled_btn(
     style: Optional[str] = None,
 ) -> InlineKeyboardButton:
     """
-    Telegram Bot API native colored button builder:
-    - style="primary" -> Blue
-    - style="success" -> Green
-    - style="danger"  -> Red
-    - style=None      -> Neutral
+    Telegram Bot API native colored button builder.
+    style: "primary" (Blue) | "success" (Green) | "danger" (Red) | None (Neutral)
     """
-    kwargs = {"text": text}
+    kwargs: Dict[str, Any] = {"text": text}
     if callback_data is not None:
         kwargs["callback_data"] = callback_data
     if url is not None:
@@ -61,20 +54,8 @@ def styled_btn(
 
 
 # ============================================================
-# ◆ SAFE MESSAGE & CALLBACK WRAPPERS (ZERO-FLICKER)
+# ◆ SAFE MESSAGE WRAPPERS (ZERO-FLICKER)
 # ============================================================
-async def safe_answer(
-    callback: CallbackQuery,
-    text: Optional[str] = None,
-    show_alert: bool = False,
-) -> None:
-    """Instant callback acknowledgement to prevent infinite loading spinners."""
-    try:
-        await callback.answer(text=text, show_alert=show_alert)
-    except Exception:
-        pass
-
-
 async def safe_delete_message(bot: Bot, chat_id: int, message_id: Optional[int]) -> bool:
     if not message_id:
         return False
@@ -152,7 +133,7 @@ async def safe_edit_media(
     caption: str,
     reply_markup: Optional[InlineKeyboardMarkup] = None,
 ) -> bool:
-    """Zero-flicker in-place photo swap (Random Photo Pool rotation)."""
+    """Zero-flicker in-place photo swap (Random Pool rotation)."""
     try:
         media = InputMediaPhoto(media=photo, caption=caption, parse_mode="HTML")
         await bot.edit_message_media(
@@ -174,16 +155,8 @@ async def safe_edit_media(
 
 
 # ============================================================
-# ◆ ANCHOR MENU UX (SEND-FIRST, BACKGROUND-DELETE)
+# ◆ ANCHOR MENU UX (SEND-FIRST, BACKGROUND-DELETE — ZERO FLICKER)
 # ============================================================
-def get_pool_photo(category: str = "START") -> Optional[str]:
-    return db.pick_random_photo(category)
-
-
-def should_rotate_media(category: str = "START") -> bool:
-    return len(db.get_pool_photos(category)) > 1
-
-
 async def _cleanup_and_track_bg(
     bot: Bot,
     user_id: int,
@@ -288,170 +261,98 @@ async def edit_or_anchor_menu(
 
 
 # ============================================================
-# ◆ ANTI-FREEZE 5-MINUTE INPUT TIMEOUT MANAGER
+# ◆ MAIN CHANNEL POST FORMATTER & READ NOW BUTTON
 # ============================================================
-def cancel_input_timeout(user_id: int) -> None:
-    task = _timeout_tasks.pop(user_id, None)
-    if task and not task.done():
-        task.cancel()
+def format_main_post_caption(
+    title: str,
+    manga_type: str,
+    chapters: str,
+    status: str,
+    synopsis: str,
+) -> str:
+    """Exact Main Channel HTML caption layout with anti-ban word censoring."""
+    clean_title, clean_synopsis = censor_caption_fields(title, synopsis)
+    safe_title = html.escape(clean_title or "Untitled")
+    safe_type = html.escape(manga_type or "Manhwa")
+    safe_chapters = html.escape(str(chapters or "0"))
+    safe_status = html.escape(status or "Ongoing")
+    safe_synopsis = html.escape((clean_synopsis or "No synopsis available.")[:650])
+
+    return (
+        f"<blockquote><b>{safe_title}</b></blockquote>\n\n"
+        f"›› <b>ᴛʏᴘᴇ:</b> <i>{safe_type}</i>\n"
+        f"›› <b>ᴄʜᴀᴘᴛᴇʀs:</b> <i>{safe_chapters}</i>\n"
+        f"›› <b>sᴛᴀᴛᴜs:</b> <i>{safe_status}</i>\n\n"
+        f"<blockquote expandable><i>{safe_synopsis}</i></blockquote>\n\n"
+        f'<blockquote><a href="{Config.MAIN_CHANNEL_URL}">» ᴘᴏᴡᴇʀᴇᴅ ʙʏ: ᴍᴀɴʜᴡᴀ ꜰʟɪx</a></blockquote>'
+    )
 
 
-def start_input_timeout(
-    bot: Bot,
-    user_id: int,
-    chat_id: int,
-    state: FSMContext,
-    expected_state: str,
-    message_id: Optional[int] = None,
-) -> None:
-    """Auto-clears FSM state after 5 minutes so the bot never freezes on abandoned prompts."""
-    cancel_input_timeout(user_id)
-
-    async def _watcher() -> None:
-        try:
-            await asyncio.sleep(Config.STATE_TIMEOUT_SECONDS)
-            current = await state.get_state()
-            if current == expected_state:
-                await state.clear()
-                paused = await db.is_scheduler_paused()
-                await edit_or_anchor_menu(
-                    bot=bot,
-                    user_id=user_id,
-                    chat_id=chat_id,
-                    text=Config.MESSAGES["INPUT_TIMEOUT"],
-                    reply_markup=kb_home(scheduler_active=not paused),
-                    message_id=message_id,
-                    photo=get_pool_photo("START"),
-                    media_changed=should_rotate_media("START"),
-                )
-        except asyncio.CancelledError:
-            pass
-        except Exception as e:
-            log.warning(f"Input timeout watcher error for {user_id}: {e}")
-        finally:
-            _timeout_tasks.pop(user_id, None)
-
-    _timeout_tasks[user_id] = spawn_bg_task(_watcher())
+def kb_read_now(start_param: str, redirect_override: str = "") -> InlineKeyboardMarkup:
+    url = Config.build_read_url(start_param, redirect_override=redirect_override)
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[styled_btn("READ NOW ‼️", url=url, style="primary")]]
+    )
 
 
 # ============================================================
-# ◆ MENU KEYBOARDS (STRICT BLUE / GREEN / RED THEME)
+# ◆ STRICT SMALL CAPS KEYBOARDS (BLUE / GREEN / RED THEME)
 # ============================================================
-def kb_home(scheduler_active: bool) -> InlineKeyboardMarkup:
-    sched_style = "success" if scheduler_active else "danger"
+def kb_home(scheduler_paused: bool = False) -> InlineKeyboardMarkup:
+    sched_style = "danger" if scheduler_paused else "success"
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                styled_btn("+ ADD MANHWA", callback_data="add_manhwa", style="primary"),
-                styled_btn("◆ POST QUEUE", callback_data="queue:0", style="primary"),
+                styled_btn("＋ ᴀᴅᴅ ᴍᴀɴʜᴡᴀ", callback_data="add_manhwa", style="primary"),
+                styled_btn("◈ ᴘᴏsᴛ ǫᴜᴇᴜᴇ", callback_data="queue:0", style="primary"),
             ],
             [
-                styled_btn("↻ SCHEDULER", callback_data="scheduler_menu", style=sched_style),
-                styled_btn("↻ ONGOING TRACKER", callback_data="ongoing_menu", style="primary"),
+                styled_btn("↻ sᴄʜᴇᴅᴜʟᴇʀ", callback_data="scheduler", style=sched_style),
+                styled_btn("↻ ᴏɴɢᴏɪɴɢ", callback_data="ongoing", style="primary"),
             ],
             [
-                styled_btn("✦ SETTINGS", callback_data="settings_menu", style="danger"),
+                styled_btn("✦ sᴇᴛᴛɪɴɢs", callback_data="settings", style="danger"),
             ],
         ]
     )
 
 
-def kb_cancel(back_callback: str = "home") -> InlineKeyboardMarkup:
+def kb_cancel(back_cb: str = "home") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [styled_btn("× CANCEL", callback_data=back_callback, style="danger")]
-        ]
+        inline_keyboard=[[styled_btn("✕ ᴄᴀɴᴄᴇʟ", callback_data=back_cb, style="danger")]]
     )
-
-
-def kb_scheduler(scheduler_active: bool, has_slots: bool) -> InlineKeyboardMarkup:
-    toggle_btn = (
-        styled_btn("⏸ PAUSE SCHEDULER", callback_data="sched_toggle", style="danger")
-        if scheduler_active
-        else styled_btn("▶ START SCHEDULER", callback_data="sched_toggle", style="success")
-    )
-    rows = [[toggle_btn]]
-    slot_row = [styled_btn("+ ADD TIME SLOT", callback_data="slot_pick_hr", style="primary")]
-    if has_slots:
-        slot_row.append(styled_btn("× REMOVE SLOT", callback_data="slot_rem_menu", style="danger"))
-    rows.append(slot_row)
-    rows.append([styled_btn("⬅ BACK", callback_data="home", style="danger")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def kb_pick_hour() -> InlineKeyboardMarkup:
-    """Step 1 of 12-Hour AM/PM IST Picker: Hours 1 to 12."""
-    rows = []
-    for start in (1, 5, 9):
-        rows.append(
-            [
-                styled_btn(str(h), callback_data=f"slot_hr:{h}", style="primary")
-                for h in range(start, start + 4)
-            ]
-        )
-    rows.append([styled_btn("× CANCEL", callback_data="scheduler_menu", style="danger")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def kb_pick_minute(hour: int) -> InlineKeyboardMarkup:
-    """Step 2 of 12-Hour AM/PM IST Picker: :00, :15, :30, :45."""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                styled_btn(f"{hour}:00", callback_data=f"slot_min:{hour}:00", style="primary"),
-                styled_btn(f"{hour}:15", callback_data=f"slot_min:{hour}:15", style="primary"),
-                styled_btn(f"{hour}:30", callback_data=f"slot_min:{hour}:30", style="primary"),
-                styled_btn(f"{hour}:45", callback_data=f"slot_min:{hour}:45", style="primary"),
-            ],
-            [styled_btn("⬅ BACK", callback_data="slot_pick_hr", style="danger")],
-        ]
-    )
-
-
-def kb_pick_ampm(hour: int, minute: str) -> InlineKeyboardMarkup:
-    """Step 3 of 12-Hour AM/PM IST Picker: AM or PM (IST)."""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                styled_btn(f"{hour}:{minute} AM", callback_data=f"slot_save:{hour}:{minute}:AM", style="success"),
-                styled_btn(f"{hour}:{minute} PM", callback_data=f"slot_save:{hour}:{minute}:PM", style="success"),
-            ],
-            [styled_btn("⬅ BACK", callback_data=f"slot_hr:{hour}", style="danger")],
-        ]
-    )
-
-
-def kb_remove_slot(slots: List[str]) -> InlineKeyboardMarkup:
-    rows = [
-        [styled_btn(f"× {slot} IST", callback_data=f"slot_del:{slot}", style="danger")]
-        for slot in slots
-    ]
-    rows.append([styled_btn("⬅ BACK", callback_data="scheduler_menu", style="danger")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def kb_queue_list(
-    items: List[dict], page: int, total: int, per_page: int = 8
+    items: List[Dict[str, Any]],
+    page: int,
+    total: int,
+    per_page: int = 8,
 ) -> InlineKeyboardMarkup:
-    rows = []
+    rows: List[List[InlineKeyboardButton]] = []
     for item in items:
         doc_id = str(item["_id"])
-        title = (item.get("title") or item.get("manga_link", "Untitled"))[:28]
-        glyph = "◆" if item.get("ready_to_post") else "↻"
-        rows.append([styled_btn(f"{glyph} {title}", callback_data=f"qcard:{doc_id}:{page}", style="primary")])
+        title = (item.get("title") or item.get("manga_link") or "Untitled")[:32]
+        ready_glyph = "✓" if item.get("ready_to_post") else "↻"
+        banner_glyph = " ✦" if item.get("custom_banner_file_id") else ""
+        rows.append(
+            [styled_btn(f"{ready_glyph} {title}{banner_glyph}", callback_data=f"qcard:{doc_id}:{page}")]
+        )
 
-    nav = []
-    if page > 0:
-        nav.append(styled_btn("« PREV", callback_data=f"queue:{page - 1}", style="primary"))
-    if (page + 1) * per_page < total:
-        nav.append(styled_btn("NEXT »", callback_data=f"queue:{page + 1}", style="primary"))
-    if nav:
+    total_pages = max(1, math.ceil(total / per_page))
+    if total_pages > 1:
+        nav: List[InlineKeyboardButton] = []
+        if page > 0:
+            nav.append(styled_btn("◂ ᴘʀᴇᴠ", callback_data=f"queue:{page - 1}", style="primary"))
+        nav.append(styled_btn(f"◈ {page + 1}/{total_pages}", callback_data="noop"))
+        if page + 1 < total_pages:
+            nav.append(styled_btn("ɴᴇxᴛ ▸", callback_data=f"queue:{page + 1}", style="primary"))
         rows.append(nav)
 
     rows.append(
         [
-            styled_btn("+ ADD MANHWA", callback_data="add_manhwa", style="primary"),
-            styled_btn("⬅ BACK", callback_data="home", style="danger"),
+            styled_btn("＋ ᴀᴅᴅ ᴍᴀɴʜᴡᴀ", callback_data="add_manhwa", style="primary"),
+            styled_btn("◂ ʙᴀᴄᴋ", callback_data="home", style="danger"),
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -461,94 +362,194 @@ def kb_queue_card(doc_id: str, page: int = 0) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                styled_btn("+ SET CUSTOM BANNER", callback_data=f"qbanner:{doc_id}:{page}", style="primary"),
-                styled_btn("◆ PREVIEW POST", callback_data=f"qprev:{doc_id}:{page}", style="primary"),
+                styled_btn("＋ sᴇᴛ ʙᴀɴɴᴇʀ", callback_data=f"qbanner:{doc_id}:{page}", style="primary"),
+                styled_btn("◈ ᴘʀᴇᴠɪᴇᴡ", callback_data=f"qprev:{doc_id}:{page}", style="primary"),
             ],
             [
-                styled_btn("▶ POST NOW", callback_data=f"qpost:{doc_id}:{page}", style="success"),
-                styled_btn("× REMOVE", callback_data=f"qdel:{doc_id}:{page}", style="danger"),
+                styled_btn("▶ ᴘᴏsᴛ ɴᴏᴡ", callback_data=f"qpost:{doc_id}:{page}", style="success"),
+                styled_btn("✕ ʀᴇᴍᴏᴠᴇ", callback_data=f"qdel:{doc_id}:{page}", style="danger"),
             ],
             [
-                styled_btn("⬅ BACK", callback_data=f"queue:{page}", style="danger"),
+                styled_btn("◂ ʙᴀᴄᴋ", callback_data=f"queue:{page}", style="danger"),
             ],
         ]
     )
 
 
-def kb_ongoing_list(items: List[dict]) -> InlineKeyboardMarkup:
-    rows = []
-    for item in items[:10]:
-        mid = str(item["_id"])
-        title = (item.get("title") or mid)[:24]
-        ch = item.get("last_chapter", "?")
+def kb_scheduler(is_paused: bool) -> InlineKeyboardMarkup:
+    toggle_btn = (
+        styled_btn("▶ sᴛᴀʀᴛ", callback_data="sched_toggle", style="success")
+        if is_paused
+        else styled_btn("⏸ ᴘᴀᴜsᴇ", callback_data="sched_toggle", style="danger")
+    )
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [toggle_btn],
+            [
+                styled_btn("＋ ᴀᴅᴅ sʟᴏᴛ", callback_data="slot_add", style="primary"),
+                styled_btn("✕ ʀᴇᴍᴏᴠᴇ sʟᴏᴛ", callback_data="slot_rm_menu", style="danger"),
+            ],
+            [
+                styled_btn("◂ ʙᴀᴄᴋ", callback_data="home", style="danger"),
+            ],
+        ]
+    )
+
+
+def kb_pick_hour() -> InlineKeyboardMarkup:
+    rows: List[List[InlineKeyboardButton]] = []
+    for start in (1, 5, 9):
         rows.append(
             [
-                styled_btn(f"↻ {title} (Ch.{ch})", callback_data=f"ong_chk:{mid}", style="primary"),
-                styled_btn("× STOP", callback_data=f"ong_stop:{mid}", style="danger"),
+                styled_btn(f"{h}", callback_data=f"slot_h:{h}", style="primary")
+                for h in range(start, start + 4)
             ]
         )
+    rows.append([styled_btn("✕ ᴄᴀɴᴄᴇʟ", callback_data="scheduler", style="danger")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kb_pick_minute(hour: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                styled_btn(":00", callback_data=f"slot_m:{hour}:00", style="primary"),
+                styled_btn(":15", callback_data=f"slot_m:{hour}:15", style="primary"),
+                styled_btn(":30", callback_data=f"slot_m:{hour}:30", style="primary"),
+                styled_btn(":45", callback_data=f"slot_m:{hour}:45", style="primary"),
+            ],
+            [styled_btn("◂ ʙᴀᴄᴋ", callback_data="slot_add", style="danger")],
+        ]
+    )
+
+
+def kb_pick_ampm(hour: int, minute: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                styled_btn(f"{hour}:{minute} ᴀᴍ", callback_data=f"slot_save:{hour}:{minute}:AM", style="primary"),
+                styled_btn(f"{hour}:{minute} ᴘᴍ", callback_data=f"slot_save:{hour}:{minute}:PM", style="primary"),
+            ],
+            [styled_btn("◂ ʙᴀᴄᴋ", callback_data=f"slot_h:{hour}", style="danger")],
+        ]
+    )
+
+
+def kb_remove_slots(slots: List[str]) -> InlineKeyboardMarkup:
+    rows = [
+        [styled_btn(f"✕ {slot} ɪsᴛ", callback_data=f"slot_del:{slot}", style="danger")]
+        for slot in slots
+    ]
+    rows.append([styled_btn("◂ ʙᴀᴄᴋ", callback_data="scheduler", style="danger")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kb_ongoing_list(items: List[Dict[str, Any]]) -> InlineKeyboardMarkup:
+    rows: List[List[InlineKeyboardButton]] = []
+    for item in items[:15]:
+        mid = str(item["_id"])
+        title = (item.get("title") or mid)[:28]
+        last_ch = item.get("last_chapter", "0")
+        rows.append([styled_btn(f"◈ {title} (ᴄʜ {last_ch})", callback_data=f"ocard:{mid}")])
     rows.append(
         [
-            styled_btn("↻ CHECK ALL NOW", callback_data="ong_check_all", style="success"),
-            styled_btn("⬅ BACK", callback_data="home", style="danger"),
+            styled_btn("↻ ᴄʜᴇᴄᴋ ᴀʟʟ ɴᴏᴡ", callback_data="ongoing_check_all", style="primary"),
+            styled_btn("◂ ʙᴀᴄᴋ", callback_data="home", style="danger"),
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kb_ongoing_card(manga_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                styled_btn("↻ ᴄʜᴇᴄᴋ ɴᴏᴡ", callback_data=f"ocheck:{manga_id}", style="primary"),
+                styled_btn("✓ ᴄᴏᴍᴘʟᴇᴛᴇᴅ", callback_data=f"odone:{manga_id}", style="success"),
+            ],
+            [
+                styled_btn("✕ ʀᴇᴍᴏᴠᴇ", callback_data=f"odel:{manga_id}", style="danger"),
+                styled_btn("◂ ʙᴀᴄᴋ", callback_data="ongoing", style="danger"),
+            ],
+        ]
+    )
 
 
 def kb_settings() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                styled_btn("✦ MAIN CHANNEL", callback_data="set_ch:main", style="primary"),
-                styled_btn("✦ UPDATES CHANNEL", callback_data="set_ch:updates", style="primary"),
+                styled_btn("◈ ᴍᴀɪɴ ᴄʜᴀɴɴᴇʟ", callback_data="set_ch:main", style="primary"),
+                styled_btn("◈ ᴜᴘᴅᴀᴛᴇs ᴄʜᴀɴɴᴇʟ", callback_data="set_ch:updates", style="primary"),
             ],
             [
-                styled_btn("✦ PRIVATE DB CHANNEL", callback_data="set_ch:db", style="primary"),
-                styled_btn("✦ LOG CHANNEL", callback_data="set_ch:log", style="primary"),
+                styled_btn("◈ ᴅʙ ᴄʜᴀɴɴᴇʟ", callback_data="set_ch:db", style="primary"),
+                styled_btn("◈ ʟᴏɢ ᴄʜᴀɴɴᴇʟ", callback_data="set_ch:log", style="primary"),
             ],
             [
-                styled_btn("✦ REDIRECT BASE URL", callback_data="set_redirect_url", style="primary"),
-                styled_btn("+ PHOTO POOL", callback_data="pool_menu", style="primary"),
+                styled_btn("◈ ʀᴇᴅɪʀᴇᴄᴛ ᴜʀʟ", callback_data="set_redirect", style="primary"),
+                styled_btn("✦ ᴘʜᴏᴛᴏ ᴘᴏᴏʟs", callback_data="photo_pools", style="primary"),
             ],
             [
-                styled_btn("⬅ BACK", callback_data="home", style="danger"),
+                styled_btn("◂ ʙᴀᴄᴋ", callback_data="home", style="danger"),
             ],
         ]
     )
 
 
-# ============================================================
-# ◆ EXACT MAIN CHANNEL POST CAPTION & READ NOW BUTTON
-# ============================================================
-def format_main_post_caption(
-    title: str,
-    manga_type: str,
-    chapters: str,
-    status: str,
-    synopsis: str,
-) -> str:
-    safe_title, safe_synopsis = censor_caption_fields(title, synopsis)
-    safe_title = html.escape(safe_title or "Untitled")
-    safe_type = html.escape(manga_type or "Manhwa")
-    safe_chapters = html.escape(str(chapters or "Ongoing"))
-    safe_status = html.escape(status or "Ongoing")
-    safe_synopsis = html.escape((safe_synopsis or "No synopsis available.")[:650])
-
-    return (
-        f"<blockquote><b>{safe_title}</b></blockquote>\n\n"
-        f"›› <b>ᴛʏᴘᴇ:</b> <i>{safe_type}</i>\n"
-        f"›› <b>ᴄʜᴀᴘᴛᴇʀs:</b> <i>{safe_chapters}</i>\n"
-        f"›› <b>sᴛᴀᴛᴜs:</b> <i>{safe_status}</i>\n\n"
-        f"<blockquote expandable><i>{safe_synopsis}</i></blockquote>\n\n"
-        f'<blockquote><a href="{Config.MAIN_CHANNEL_URL}">» ᴘᴏᴡᴇʀᴇᴅ ʙʏ: {Config.CHANNEL_BRAND_NAME.lower()}</a></blockquote>'
-    )
-
-
-def kb_read_now(start_param: str, redirect_override: str = "") -> InlineKeyboardMarkup:
-    url = Config.build_read_url(start_param, redirect_override=redirect_override)
+def kb_photo_pools() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [styled_btn("READ NOW ‼️", url=url, style="primary")]
+            [
+                styled_btn("＋ sᴛᴀʀᴛ", callback_data="pool_add:START", style="primary"),
+                styled_btn("✕ ᴄʟᴇᴀʀ sᴛᴀʀᴛ", callback_data="pool_clr:START", style="danger"),
+            ],
+            [
+                styled_btn("＋ ǫᴜᴇᴜᴇ", callback_data="pool_add:QUEUE", style="primary"),
+                styled_btn("✕ ᴄʟᴇᴀʀ ǫᴜᴇᴜᴇ", callback_data="pool_clr:QUEUE", style="danger"),
+            ],
+            [
+                styled_btn("＋ sᴇᴛᴛɪɴɢs", callback_data="pool_add:SETTINGS", style="primary"),
+                styled_btn("✕ ᴄʟᴇᴀʀ sᴇᴛᴛɪɴɢs", callback_data="pool_clr:SETTINGS", style="danger"),
+            ],
+            [
+                styled_btn("◂ ʙᴀᴄᴋ", callback_data="settings", style="danger"),
+            ],
         ]
+    )
+
+
+def kb_batch_upload_done(category: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                styled_btn("✓ ᴅᴏɴᴇ", callback_data="photo_pools", style="success"),
+                styled_btn("✕ ᴄᴀɴᴄᴇʟ", callback_data="photo_pools", style="danger"),
+            ]
+        ]
+    )
+
+
+# ============================================================
+# ◆ MENU TEXT FORMATTERS (100% ENGLISH + SMALL CAPS)
+# ============================================================
+def format_queue_card(item: Dict[str, Any]) -> str:
+    title = html.escape(item.get("title") or "Pending Scrape")
+    chapters = html.escape(str(item.get("chapters_count") or "0"))
+    status = html.escape(item.get("status") or "Ongoing")
+    dump_state = "✓ ʀᴇᴀᴅʏ ᴛᴏ ᴘᴏsᴛ" if item.get("ready_to_post") else "↻ ᴅᴜᴍᴘɪɴɢ ᴘᴅғs..."
+    banner_state = (
+        "✓ ᴄᴜsᴛᴏᴍ ʙᴀɴɴᴇʀ sᴇᴛ"
+        if item.get("custom_banner_file_id")
+        else "◈ ᴜsɪɴɢ ᴏғғɪᴄɪᴀʟ ᴄᴏᴠᴇʀ"
+    )
+    return (
+        f"<b>◈ {title}</b>\n\n"
+        f"<blockquote>"
+        f"▸ ᴄʜᴀᴘᴛᴇʀs : <code>{chapters}</code>\n"
+        f"▸ sᴛᴀᴛᴜs : <code>{status}</code>\n"
+        f"▸ ᴘɪᴘᴇʟɪɴᴇ : <code>{dump_state}</code>\n"
+        f"▸ ʙᴀɴɴᴇʀ : <code>{banner_state}</code>"
+        f"</blockquote>\n\n"
+        f"<i>Tap ＋ sᴇᴛ ʙᴀɴɴᴇʀ to attach your custom banner, or ▶ ᴘᴏsᴛ ɴᴏᴡ to publish immediately.</i>"
     )
