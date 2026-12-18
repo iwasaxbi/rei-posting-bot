@@ -277,11 +277,20 @@ class Database:
     # ◆ 30-DAY POST QUEUE (CUSTOM BANNER SUPPORT)
     # ==========================================
     async def is_url_in_queue(self, manga_link: str) -> bool:
+        """Full-lifecycle duplicate guard across Queue, Ongoing Tracker, and Library."""
         norm = manga_link.strip().rstrip("/")
-        doc = await self.post_queue.find_one(
-            {"manga_link": {"$in": [norm, norm + "/"]}}, {"_id": 1}
-        )
-        return bool(doc)
+        variants = [norm, norm + "/"]
+        if await self.post_queue.find_one({"manga_link": {"$in": variants}}, {"_id": 1}):
+            return True
+        if await self.ongoing_tracker.find_one({"manga_link": {"$in": variants}}, {"_id": 1}):
+            return True
+        slug = norm.rsplit("/", 1)[-1].strip().lower()
+        lib_query: Dict[str, Any] = {"manga_link": {"$in": variants}}
+        if slug:
+            lib_query = {"$or": [{"manga_link": {"$in": variants}}, {"_id": slug}]}
+        if await self.recent_batches.find_one(lib_query, {"_id": 1}):
+            return True
+        return False
 
     async def add_to_queue(
         self,

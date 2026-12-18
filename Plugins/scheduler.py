@@ -222,6 +222,7 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
             "$set": {
                 "banner_photo": final_banner,
                 "source": source,
+                "manga_link": str(item.get("manga_link", "")).strip().rstrip("/"),
                 "manga_status": "Completed" if is_completed else "Ongoing",
                 "updated_at": datetime.now(timezone.utc),
             }
@@ -333,6 +334,7 @@ async def _pdf_dumper_loop(bot: Bot) -> None:
                         {
                             "$set": {
                                 "source": res.get("source", ""),
+                                "manga_link": manga_link.strip().rstrip("/"),
                                 "manga_status": res.get("status", "Ongoing"),
                                 "banner_photo": item.get("custom_banner_file_id")
                                 or res.get("official_cover", ""),

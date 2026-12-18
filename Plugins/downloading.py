@@ -49,13 +49,14 @@ _DEFAULT_HEADERS = {
 _MAX_IMAGE_CONCURRENCY = 5
 _PDF_BRAND_HANDLE = "@ManhwaFlixHub"
 
-# Seamless Smart Stitch & Strict <5 MB PDF Constants
-_TARGET_WIDTH = 800
+# Seamless Smart Stitch & Strict <5 MB PDF Constants (3-Step Sharpness Floor)
+_TARGET_WIDTH = 720
 _MIN_SLICE_HEIGHT = 4500
 _TARGET_SLICE_HEIGHT = 6000
 _MAX_SLICE_HEIGHT = 8000
 _MAX_TARGET_PDF_BYTES = int(4.8 * 1024 * 1024)  # 4.8 MB strict cap (<5 MB)
-_QUALITY_STEPS = (75, 62, 50, 40, 32)
+_WIDTH_STEPS = (720, 640, 600)
+_QUALITY_STEPS = (72, 60, 52)
 
 # Global instant hard-stop signal for Clear Queue
 _DUMP_STOP_EVENT = asyncio.Event()
