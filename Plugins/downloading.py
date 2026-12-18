@@ -505,7 +505,7 @@ async def dump_manga_chapters(
     ordered_chs = sorted(existing_map.keys(), key=chapter_sort_key)
     all_msg_ids = [existing_map[c] for c in ordered_chs]
 
-    if all_msg_ids:
+    if all_msg_ids and not is_dump_stopped():
         await db.save_filestore_batch(
             batch_id=manga_id,
             channel_id=db_channel_id,

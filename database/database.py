@@ -276,6 +276,16 @@ class Database:
     # ==========================================
     # ◆ 30-DAY POST QUEUE (CUSTOM BANNER SUPPORT)
     # ==========================================
+    @staticmethod
+    def _canonical_key(text: str) -> str:
+        """Normalizes a URL slug or title for legacy duplicate matching (preserves digits)."""
+        cleaned = "".join(ch if ch.isalnum() else " " for ch in str(text or "").lower())
+        tokens = [
+            t for t in cleaned.split()
+            if t not in ("uncensored", "censored", "raw", "eng", "manga", "manhwa")
+        ]
+        return "".join(tokens)
+
     async def is_url_in_queue(self, manga_link: str) -> bool:
         """Full-lifecycle duplicate guard across Queue, Ongoing Tracker, and Library."""
         norm = manga_link.strip().rstrip("/")
@@ -284,12 +294,21 @@ class Database:
             return True
         if await self.ongoing_tracker.find_one({"manga_link": {"$in": variants}}, {"_id": 1}):
             return True
+
         slug = norm.rsplit("/", 1)[-1].strip().lower()
         lib_query: Dict[str, Any] = {"manga_link": {"$in": variants}}
         if slug:
             lib_query = {"$or": [{"manga_link": {"$in": variants}}, {"_id": slug}]}
         if await self.recent_batches.find_one(lib_query, {"_id": 1}):
             return True
+
+        # Legacy fallback: match URL slug against stored titles (catches pre-update m_101/m_102 docs)
+        slug_key = self._canonical_key(slug)
+        if len(slug_key) >= 6:
+            for col in (self.post_queue, self.ongoing_tracker, self.recent_batches):
+                async for doc in col.find({}, {"title": 1}):
+                    if self._canonical_key(doc.get("title", "")) == slug_key:
+                        return True
         return False
 
     async def add_to_queue(
