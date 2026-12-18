@@ -177,10 +177,11 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
             return False
 
     sent = False
+    sent_msg = None
     for attempt in range(3):
         try:
             if custom_banner:
-                await bot.send_photo(
+                sent_msg = await bot.send_photo(
                     chat_id=main_ch,
                     photo=custom_banner,
                     caption=caption,
@@ -191,7 +192,7 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
                 break
 
             if cover_bytes:
-                await bot.send_photo(
+                sent_msg = await bot.send_photo(
                     chat_id=main_ch,
                     photo=BufferedInputFile(cover_bytes, filename="cover.jpg"),
                     caption=caption,
@@ -202,7 +203,7 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
                 break
 
             # Only allow text post if neither custom banner nor official cover exists at all
-            await bot.send_message(
+            sent_msg = await bot.send_message(
                 chat_id=main_ch,
                 text=caption,
                 parse_mode="HTML",
@@ -230,17 +231,40 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
     # Remove from queue after successful post
     await db.remove_from_queue(doc_id)
 
+    # Prefer permanent Telegram file_id for 0ms Library & Updates Channel loads
+    final_banner = custom_banner
+    if not final_banner and sent_msg and getattr(sent_msg, "photo", None):
+        final_banner = sent_msg.photo[-1].file_id
+    if not final_banner:
+        final_banner = official_cover
+
+    batch_id = item.get("batch_id") or manga_id
+    is_completed = str(status).strip().lower() in ("completed", "finished", "complete")
+
+    # Sync banner & metadata to Library without touching AxbiFlixBot's `status: posted`
+    await db.recent_batches.update_one(
+        {"_id": str(batch_id)},
+        {
+            "$set": {
+                "banner_photo": final_banner,
+                "source": source,
+                "manga_status": "Completed" if is_completed else "Ongoing",
+                "updated_at": datetime.now(timezone.utc),
+            }
+        },
+    )
+
     # Register in Ongoing Tracker if still Ongoing
-    if str(status).strip().lower() not in ("completed", "finished", "complete"):
+    if not is_completed:
         await db.track_ongoing_manga(
             manga_id=manga_id,
-            source=item.get("source", ""),
+            source=source,
             manga_link=item.get("manga_link", ""),
             title=title,
             last_chapter=chapters,
             status=status,
-            batch_id=item.get("batch_id") or manga_id,
-            banner_photo=item.get("custom_banner_file_id") or item.get("official_cover") or "",
+            batch_id=batch_id,
+            banner_photo=final_banner,
         )
 
     await _notify_log(
@@ -317,6 +341,17 @@ async def _pdf_dumper_loop(bot: Bot) -> None:
                             "batch_id": manga_id,
                             "start_param": manga_id,
                             "ready_to_post": True,
+                        },
+                    )
+                    await db.recent_batches.update_one(
+                        {"_id": str(manga_id)},
+                        {
+                            "$set": {
+                                "source": res.get("source", ""),
+                                "manga_status": res.get("status", "Ongoing"),
+                                "banner_photo": item.get("custom_banner_file_id")
+                                or res.get("official_cover", ""),
+                            }
                         },
                     )
                     log.info(

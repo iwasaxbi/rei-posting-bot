@@ -23,11 +23,14 @@ from Plugins.scheduler import (
 from Plugins.scraper import detect_source
 from Plugins.ui_helper import (
     edit_or_anchor_menu,
+    format_library_card,
     format_main_post_caption,
     format_queue_card,
     kb_batch_upload_done,
     kb_cancel,
     kb_home,
+    kb_library_card,
+    kb_library_list,
     kb_ongoing_card,
     kb_ongoing_list,
     kb_photo_pools,
@@ -58,6 +61,7 @@ _timeout_tasks: Dict[int, asyncio.Task] = {}
 class BotStates(StatesGroup):
     waiting_manhwa_urls = State()
     waiting_custom_banner = State()
+    waiting_library_banner = State()
     waiting_channel_uid = State()
     waiting_redirect_url = State()
     waiting_pool_photos = State()
@@ -164,6 +168,35 @@ async def _render_queue(
         reply_markup=kb_queue_list(items, page=page, total=total),
         message_id=message_id,
         photo=db.pick_random_photo("QUEUE"),
+        media_changed=True,
+    )
+
+
+async def _render_library(
+    bot: Bot,
+    user_id: int,
+    chat_id: int,
+    page: int = 0,
+    message_id: Optional[int] = None,
+) -> None:
+    items, total = await db.get_library_page(page=page, per_page=8)
+    if page > 0 and not items and total > 0:
+        page = max(0, math.ceil(total / 8) - 1)
+        items, total = await db.get_library_page(page=page, per_page=8)
+
+    text = (
+        f"<b>◈ ᴍᴀɴʜᴡᴀ ʟɪʙʀᴀʀʏ ({total})</b>\n\n"
+        f"<blockquote>▸ Archive of all dumped &amp; posted Manhwas (Ongoing + Completed).\n"
+        f"▸ Tap any title to view its saved banner or update it for future chapter alerts.</blockquote>"
+    )
+    await edit_or_anchor_menu(
+        bot=bot,
+        user_id=user_id,
+        chat_id=chat_id,
+        text=text,
+        reply_markup=kb_library_list(items, page=page, total=total),
+        message_id=message_id,
+        photo=db.pick_random_photo("START"),
         media_changed=True,
     )
 
@@ -789,6 +822,145 @@ async def cb_slot_del(callback: CallbackQuery, bot: Bot) -> None:
     await db.remove_post_time(slot)
     await callback.answer(f"Removed {slot}.")
     await _render_scheduler(bot, callback.from_user.id, callback.message.chat.id, callback.message.message_id)
+
+
+# ============================================================
+# ◆ MANHWA LIBRARY (ALL DUMPED / POSTED ARCHIVE)
+# ============================================================
+@router.callback_query(F.data.startswith("lib:"))
+async def cb_library_list(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer("Authorized admins only.", show_alert=True)
+        return
+    await callback.answer()
+    _cancel_timeout(callback.from_user.id)
+    await state.clear()
+    page = int(callback.data.split(":")[1])
+    await _render_library(
+        bot=bot,
+        user_id=callback.from_user.id,
+        chat_id=callback.message.chat.id,
+        page=page,
+        message_id=callback.message.message_id,
+    )
+
+
+@router.callback_query(F.data.startswith("lcard:"))
+async def cb_library_card(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer("Authorized admins only.", show_alert=True)
+        return
+
+    payload = callback.data[len("lcard:"):]
+    batch_id, page_str = payload.rsplit(":", 1)
+    page = int(page_str)
+    item = await db.get_library_item(batch_id)
+    if not item:
+        await callback.answer("Item not found in library.", show_alert=True)
+        await _render_library(bot, callback.from_user.id, callback.message.chat.id, page, callback.message.message_id)
+        return
+
+    await callback.answer()
+    _cancel_timeout(callback.from_user.id)
+    await state.clear()
+
+    banner = item.get("banner_photo") or ""
+    photo_payload = None
+    if banner:
+        if str(banner).startswith(("http://", "https://")):
+            photo_payload = await download_cover_file(banner, source=item.get("source", ""))
+        else:
+            photo_payload = banner
+
+    if not photo_payload:
+        photo_payload = db.pick_random_photo("START")
+
+    await edit_or_anchor_menu(
+        bot=bot,
+        user_id=callback.from_user.id,
+        chat_id=callback.message.chat.id,
+        text=format_library_card(item),
+        reply_markup=kb_library_card(batch_id, page=page),
+        message_id=callback.message.message_id,
+        photo=photo_payload,
+        media_changed=True,
+    )
+
+
+@router.callback_query(F.data.startswith("lbanner:"))
+async def cb_library_banner(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer("Authorized admins only.", show_alert=True)
+        return
+    await callback.answer()
+    payload = callback.data[len("lbanner:"):]
+    batch_id, page_str = payload.rsplit(":", 1)
+    await state.set_state(BotStates.waiting_library_banner)
+    await state.update_data(lib_batch_id=batch_id, lib_page=int(page_str))
+    _arm_timeout(bot, callback.from_user.id, callback.message.chat.id, state)
+
+    text = (
+        f"<b>＋ ᴜᴘᴅᴀᴛᴇ ʟɪʙʀᴀʀʏ ʙᴀɴɴᴇʀ</b>\n\n"
+        f"<blockquote>▸ Send the new banner photo now.\n"
+        f"▸ It will be saved in Library and auto-synced to future chapter updates.</blockquote>"
+    )
+    await edit_or_anchor_menu(
+        bot=bot,
+        user_id=callback.from_user.id,
+        chat_id=callback.message.chat.id,
+        text=text,
+        reply_markup=kb_cancel(f"lcard:{batch_id}:{page_str}"),
+        message_id=callback.message.message_id,
+        photo=db.pick_random_photo("START"),
+        media_changed=False,
+    )
+
+
+@router.message(BotStates.waiting_library_banner)
+async def msg_receive_library_banner(message: Message, state: FSMContext, bot: Bot) -> None:
+    if not message.from_user or not db.is_admin(message.from_user.id):
+        return
+
+    uid = message.from_user.id
+    chat_id = message.chat.id
+    data = await state.get_data()
+    batch_id = data.get("lib_batch_id", "")
+    page = int(data.get("lib_page", 0))
+
+    if not message.photo:
+        spawn_bg_task(safe_delete_message(bot, chat_id, message.message_id))
+        await edit_or_anchor_menu(
+            bot=bot,
+            user_id=uid,
+            chat_id=chat_id,
+            text=(
+                "<b>✕ ɪɴᴠᴀʟɪᴅ ɪɴᴘᴜᴛ</b>\n\n"
+                "<blockquote>▸ Please send a compressed Photo (not a file/text), or tap Cancel.</blockquote>"
+            ),
+            reply_markup=kb_cancel(f"lcard:{batch_id}:{page}"),
+            photo=db.pick_random_photo("START"),
+        )
+        return
+
+    file_id = message.photo[-1].file_id
+    await db.update_library_banner(batch_id, file_id)
+    _cancel_timeout(uid)
+    await state.clear()
+    spawn_bg_task(safe_delete_message(bot, chat_id, message.message_id))
+
+    item = await db.get_library_item(batch_id)
+    if item:
+        await edit_or_anchor_menu(
+            bot=bot,
+            user_id=uid,
+            chat_id=chat_id,
+            text=format_library_card(item),
+            reply_markup=kb_library_card(batch_id, page=page),
+            photo=file_id,
+            media_changed=True,
+        )
+    else:
+        await _render_library(bot, uid, chat_id, page)
 
 
 # ============================================================

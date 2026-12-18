@@ -310,6 +310,7 @@ def kb_home(scheduler_paused: bool = False) -> InlineKeyboardMarkup:
                 styled_btn("↻ ᴏɴɢᴏɪɴɢ", callback_data="ongoing", style="primary"),
             ],
             [
+                styled_btn("◈ ʟɪʙʀᴀʀʏ", callback_data="lib:0", style="primary"),
                 styled_btn("✦ sᴇᴛᴛɪɴɢs", callback_data="settings", style="danger"),
             ],
         ]
@@ -532,6 +533,48 @@ def kb_batch_upload_done(category: str) -> InlineKeyboardMarkup:
 # ============================================================
 # ◆ MENU TEXT FORMATTERS (100% ENGLISH + SMALL CAPS)
 # ============================================================
+def kb_library_list(
+    items: List[Dict[str, Any]],
+    page: int,
+    total: int,
+    per_page: int = 8,
+) -> InlineKeyboardMarkup:
+    rows: List[List[InlineKeyboardButton]] = []
+    for item in items:
+        batch_id = str(item["_id"])
+        title = (item.get("title") or batch_id)[:28]
+        ch_count = item.get("file_count") or len(item.get("message_ids") or [])
+        rows.append(
+            [styled_btn(f"◈ {title} ({ch_count} ᴄʜ)", callback_data=f"lcard:{batch_id}:{page}")]
+        )
+
+    total_pages = max(1, math.ceil(total / per_page))
+    if total_pages > 1:
+        nav: List[InlineKeyboardButton] = []
+        if page > 0:
+            nav.append(styled_btn("◂ ᴘʀᴇᴠ", callback_data=f"lib:{page - 1}", style="primary"))
+        nav.append(styled_btn(f"◈ {page + 1}/{total_pages}", callback_data="noop"))
+        if page + 1 < total_pages:
+            nav.append(styled_btn("ɴᴇxᴛ ▸", callback_data=f"lib:{page + 1}", style="primary"))
+        rows.append(nav)
+
+    rows.append([styled_btn("◂ ʙᴀᴄᴋ", callback_data="home", style="danger")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def kb_library_card(batch_id: str, page: int = 0) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                styled_btn("＋ ᴜᴘᴅᴀᴛᴇ ʙᴀɴɴᴇʀ", callback_data=f"lbanner:{batch_id}:{page}", style="primary"),
+            ],
+            [
+                styled_btn("◂ ʙᴀᴄᴋ", callback_data=f"lib:{page}", style="danger"),
+            ],
+        ]
+    )
+
+
 def format_queue_card(item: Dict[str, Any]) -> str:
     title = html.escape(item.get("title") or "Pending Scrape")
     chapters = html.escape(str(item.get("chapters_count") or "0"))
@@ -551,4 +594,22 @@ def format_queue_card(item: Dict[str, Any]) -> str:
         f"▸ ʙᴀɴɴᴇʀ : <code>{banner_state}</code>"
         f"</blockquote>\n\n"
         f"<i>Tap ＋ sᴇᴛ ʙᴀɴɴᴇʀ to attach your custom banner, or ▶ ᴘᴏsᴛ ɴᴏᴡ to publish immediately.</i>"
+    )
+
+
+def format_library_card(item: Dict[str, Any]) -> str:
+    title = html.escape(item.get("title") or str(item.get("_id") or "Untitled"))
+    manga_id = html.escape(str(item.get("manga_id") or item.get("_id") or "N/A"))
+    ch_count = html.escape(str(item.get("file_count") or len(item.get("message_ids") or [])))
+    status = html.escape(str(item.get("manga_status") or "Posted"))
+    banner_state = "✓ sᴀᴠᴇᴅ" if item.get("banner_photo") else "✕ ɴᴏ ʙᴀɴɴᴇʀ sᴀᴠᴇᴅ"
+    return (
+        f"<b>◈ {title}</b>\n\n"
+        f"<blockquote>"
+        f"▸ ᴍᴀɴɢᴀ ɪᴅ : <code>{manga_id}</code>\n"
+        f"▸ ᴅᴜᴍᴘᴇᴅ ᴄʜᴀᴘᴛᴇʀs : <code>{ch_count}</code>\n"
+        f"▸ sᴛᴀᴛᴜs : <code>{status}</code>\n"
+        f"▸ ʙᴀɴɴᴇʀ : <code>{banner_state}</code>"
+        f"</blockquote>\n\n"
+        f"<i>Tap ＋ ᴜᴘᴅᴀᴛᴇ ʙᴀɴɴᴇʀ to replace the saved banner (auto-syncs to future chapter updates).</i>"
     )

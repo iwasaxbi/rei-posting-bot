@@ -398,7 +398,7 @@ class Database:
         return mapping
 
     # ==========================================
-    # ◆ SHARED FILESTORE BRIDGE (AxbiFlixBot)
+    # ◆ SHARED FILESTORE BRIDGE (AxbiFlixBot) & LIBRARY
     # ==========================================
     async def save_filestore_batch(
         self,
@@ -407,22 +407,30 @@ class Database:
         message_ids: List[int],
         title: str = "",
         manga_id: str = "",
+        banner_photo: str = "",
+        source: str = "",
     ) -> bool:
         """Writes directly to shared `recent_batches` collection read by AxbiFlixBot."""
         try:
             now = datetime.now(timezone.utc)
+            set_fields: Dict[str, Any] = {
+                "channel_id": int(channel_id),
+                "message_ids": [int(mid) for mid in message_ids],
+                "title": title,
+                "manga_id": str(manga_id),
+                "file_count": len(message_ids),
+                "status": "posted",
+                "updated_at": now,
+            }
+            if banner_photo:
+                set_fields["banner_photo"] = banner_photo
+            if source:
+                set_fields["source"] = source
+
             await self.recent_batches.update_one(
                 {"_id": str(batch_id)},
                 {
-                    "$set": {
-                        "channel_id": int(channel_id),
-                        "message_ids": [int(mid) for mid in message_ids],
-                        "title": title,
-                        "manga_id": str(manga_id),
-                        "file_count": len(message_ids),
-                        "status": "posted",
-                        "updated_at": now,
-                    },
+                    "$set": set_fields,
                     "$setOnInsert": {"created_at": now, "timestamp": now.timestamp()},
                 },
                 upsert=True,
@@ -431,6 +439,44 @@ class Database:
         except Exception as e:
             log.error(f"save_filestore_batch error: {e}")
             return False
+
+    async def get_library_page(
+        self, page: int = 0, per_page: int = 8
+    ) -> tuple[List[Dict[str, Any]], int]:
+        """Returns paginated archive of all dumped/posted Manhwas (Ongoing + Completed)."""
+        query = {"manga_id": {"$exists": True, "$ne": ""}}
+        total = await self.recent_batches.count_documents(query)
+        cursor = (
+            self.recent_batches.find(query)
+            .sort("updated_at", -1)
+            .skip(page * per_page)
+            .limit(per_page)
+        )
+        items = await cursor.to_list(length=per_page)
+        return items, total
+
+    async def get_library_item(self, batch_id: str) -> Optional[Dict[str, Any]]:
+        return await self.recent_batches.find_one({"_id": str(batch_id)})
+
+    async def update_library_banner(self, batch_id: str, banner_photo: str) -> bool:
+        """Updates saved banner in Library and auto-syncs to Ongoing Tracker if tracked."""
+        doc = await self.recent_batches.find_one({"_id": str(batch_id)})
+        if not doc:
+            return False
+
+        now = datetime.now(timezone.utc)
+        await self.recent_batches.update_one(
+            {"_id": str(batch_id)},
+            {"$set": {"banner_photo": banner_photo, "updated_at": now}},
+        )
+
+        manga_id = str(doc.get("manga_id") or "")
+        if manga_id:
+            await self.ongoing_tracker.update_one(
+                {"_id": manga_id},
+                {"$set": {"banner_photo": banner_photo, "updated_at": now}},
+            )
+        return True
 
     # ==========================================
     # ◆ ONGOING MANHWA AUTO-UPDATER TRACKER
