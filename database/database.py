@@ -335,10 +335,35 @@ class Database:
         except Exception:
             return None
 
-    async def get_next_ready_in_queue(self) -> Optional[Dict[str, Any]]:
-        return await self.post_queue.find_one(
-            {"ready_to_post": True}, sort=[("added_at", 1)]
+    async def get_next_ready_in_queue(
+        self, require_custom_banner: bool = False
+    ) -> Optional[Dict[str, Any]]:
+        query: Dict[str, Any] = {"ready_to_post": True}
+        if require_custom_banner:
+            query["custom_banner_file_id"] = {"$exists": True, "$ne": ""}
+        return await self.post_queue.find_one(query, sort=[("added_at", 1)])
+
+    async def get_queue_stock_stats(self) -> Dict[str, int]:
+        """Returns exact queue stock breakdown for Log Channel alerts."""
+        ready_with_banner = await self.post_queue.count_documents(
+            {"ready_to_post": True, "custom_banner_file_id": {"$exists": True, "$ne": ""}}
         )
+        ready_without_banner = await self.post_queue.count_documents(
+            {
+                "ready_to_post": True,
+                "$or": [
+                    {"custom_banner_file_id": {"$exists": False}},
+                    {"custom_banner_file_id": ""},
+                    {"custom_banner_file_id": None},
+                ],
+            }
+        )
+        dumping = await self.post_queue.count_documents({"ready_to_post": False})
+        return {
+            "ready_with_banner": ready_with_banner,
+            "ready_without_banner": ready_without_banner,
+            "dumping": dumping,
+        }
 
     async def get_next_pending_dump(self) -> Optional[Dict[str, Any]]:
         return await self.post_queue.find_one(

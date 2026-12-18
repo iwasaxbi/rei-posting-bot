@@ -162,53 +162,27 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
     official_cover = item.get("official_cover") or ""
     source = item.get("source") or ""
 
-    cover_bytes: Optional[bytes] = None
-    if not custom_banner and official_cover:
-        cover_bytes = await download_cover_bytes(official_cover, source=source)
-        if not cover_bytes:
-            log.error(f"Cover download failed for {title}; aborting publish to prevent text-only post.")
-            await _notify_log(
-                bot,
-                f"<b>✕ ʙᴀɴɴᴇʀ ᴅᴏᴡɴʟᴏᴀᴅ ғᴀɪʟᴇᴅ</b>\n"
-                f"<blockquote>▸ Title: {html.escape(title)}\n"
-                f"▸ Publish paused (kept in queue) to avoid posting without a banner.\n"
-                f"▸ Set a Custom Banner in /queue and retry.</blockquote>",
-            )
-            return False
+    # Strict Custom-Banner Guard: never publish without an owner-edited banner
+    if not custom_banner:
+        log.warning(f"Publish blocked for {title}: missing custom_banner_file_id.")
+        await _notify_log(
+            bot,
+            f"<b>✕ ᴘᴜʙʟɪsʜ ʙʟᴏᴄᴋᴇᴅ — ɴᴏ ᴄᴜsᴛᴏᴍ ʙᴀɴɴᴇʀ</b>\n"
+            f"<blockquote>▸ Title: {html.escape(title)}\n"
+            f"▸ Kept safely in queue. Set a Custom Banner in /queue before posting.</blockquote>",
+        )
+        return False
 
     sent = False
     sent_msg = None
     for attempt in range(3):
         try:
-            if custom_banner:
-                sent_msg = await bot.send_photo(
-                    chat_id=main_ch,
-                    photo=custom_banner,
-                    caption=caption,
-                    parse_mode="HTML",
-                    reply_markup=markup,
-                )
-                sent = True
-                break
-
-            if cover_bytes:
-                sent_msg = await bot.send_photo(
-                    chat_id=main_ch,
-                    photo=BufferedInputFile(cover_bytes, filename="cover.jpg"),
-                    caption=caption,
-                    parse_mode="HTML",
-                    reply_markup=markup,
-                )
-                sent = True
-                break
-
-            # Only allow text post if neither custom banner nor official cover exists at all
-            sent_msg = await bot.send_message(
+            sent_msg = await bot.send_photo(
                 chat_id=main_ch,
-                text=caption,
+                photo=custom_banner,
+                caption=caption,
                 parse_mode="HTML",
                 reply_markup=markup,
-                disable_web_page_preview=True,
             )
             sent = True
             break
@@ -272,6 +246,17 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
         f"<b>▶ ᴘᴜʙʟɪsʜᴇᴅ ᴛᴏ ᴍᴀɪɴ ᴄʜᴀɴɴᴇʟ</b>\n"
         f"<blockquote>▸ Title: {html.escape(title)}\n▸ ID: <code>{html.escape(manga_id)}</code></blockquote>",
     )
+
+    stats = await db.get_queue_stock_stats()
+    if stats["ready_with_banner"] <= 2:
+        await _notify_log(
+            bot,
+            f"<b>✦ ʟᴏᴡ ǫᴜᴇᴜᴇ sᴛᴏᴄᴋ ᴀʟᴇʀᴛ</b>\n"
+            f"<blockquote>▸ Banner-Ready Stock: <code>{stats['ready_with_banner']}</code>\n"
+            f"▸ Waiting for Banner: <code>{stats['ready_without_banner']}</code>\n"
+            f"▸ Dumping PDFs: <code>{stats['dumping']}</code>\n"
+            f"▸ Add Custom Banners in /queue to keep autopilot running smoothly.</blockquote>",
+        )
     return True
 
 
@@ -358,6 +343,18 @@ async def _pdf_dumper_loop(bot: Bot) -> None:
                         f"Dump Ready: {res['title']} ({manga_id}) | "
                         f"Total: {len(all_msg_ids)} | New: {len(newly_uploaded)}"
                     )
+                    banner_note = (
+                        "✓ Custom Banner Already Set"
+                        if item.get("custom_banner_file_id")
+                        else "▸ Action: Set Custom Banner in /queue"
+                    )
+                    await _notify_log(
+                        bot,
+                        f"<b>✓ ᴘᴅғ ᴅᴜᴍᴘ ʀᴇᴀᴅʏ</b>\n"
+                        f"<blockquote>▸ Title: {html.escape(res['title'])}\n"
+                        f"▸ Chapters Dumped: <code>{len(all_msg_ids)}</code>\n"
+                        f"▸ {banner_note}</blockquote>",
+                    )
                 else:
                     log.warning(f"No chapters dumped for {res['title']} ({manga_id}).")
                     await asyncio.sleep(30)
@@ -389,13 +386,23 @@ async def _ist_scheduler_loop(bot: Bot) -> None:
             if current_slot in active_slots:
                 last_slot = await db.get_last_posted_slot()
                 if last_slot != slot_key:
-                    item = await db.get_next_ready_in_queue()
+                    item = await db.get_next_ready_in_queue(require_custom_banner=True)
                     if item:
                         ok = await publish_queue_item(bot, item)
                         if ok:
                             await db.set_last_posted_slot(slot_key)
                     else:
-                        log.info(f"IST slot {current_slot} triggered, but no ready Manhwa in queue.")
+                        stats = await db.get_queue_stock_stats()
+                        if stats["ready_without_banner"] > 0:
+                            await _notify_log(
+                                bot,
+                                f"<b>✕ sʟᴏᴛ sᴋɪᴘᴘᴇᴅ ({html.escape(current_slot)} ɪsᴛ)</b>\n"
+                                f"<blockquote>▸ Ready Manhwas waiting for Custom Banner: <code>{stats['ready_without_banner']}</code>\n"
+                                f"▸ Dumping PDFs: <code>{stats['dumping']}</code>\n"
+                                f"▸ Open /queue and attach a Custom Banner to resume auto-posting.</blockquote>",
+                            )
+                        else:
+                            log.info(f"IST slot {current_slot} triggered, but queue has no banner-ready Manhwa.")
                         await db.set_last_posted_slot(slot_key)
 
             await asyncio.sleep(20)
@@ -454,6 +461,12 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
                         banner_photo=banner_photo,
                         source=res.get("source", ""),
                     )
+                    await _notify_log(
+                        bot,
+                        f"<b>↻ ᴏɴɢᴏɪɴɢ ᴜᴘᴅᴀᴛᴇᴅ</b>\n"
+                        f"<blockquote>▸ Title: {html.escape(res['title'])}\n"
+                        f"▸ New Chapters: <code>{len(newly_uploaded)}</code> (Latest: Ch {html.escape(str(latest_ch))})</blockquote>",
+                    )
 
             # Update tracker status (auto-stops if Completed)
             latest_overall = res.get("latest_chapter") or doc.get("last_chapter", "0")
@@ -467,6 +480,13 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
                 batch_id=manga_id,
                 banner_photo=doc.get("banner_photo") or res.get("official_cover") or "",
             )
+            if str(res.get("status", "")).strip().lower() in ("completed", "finished", "complete"):
+                await _notify_log(
+                    bot,
+                    f"<b>✓ ᴍᴀɴʜᴡᴀ ᴀᴜᴛᴏ-ᴄᴏᴍᴘʟᴇᴛᴇᴅ</b>\n"
+                    f"<blockquote>▸ Title: {html.escape(res['title'])}\n"
+                    f"▸ Stopped ongoing tracking (Final Ch: {html.escape(str(latest_overall))}).</blockquote>",
+                )
         except Exception as e:
             log.error(f"check_single_ongoing error ({manga_id}): {e}", exc_info=True)
 

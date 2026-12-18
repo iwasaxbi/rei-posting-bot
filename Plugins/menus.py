@@ -651,6 +651,9 @@ async def cb_queue_post_now(callback: CallbackQuery, bot: Bot) -> None:
     if not item.get("ready_to_post"):
         await callback.answer("PDFs are still dumping. Wait until ✓ Ready.", show_alert=True)
         return
+    if not item.get("custom_banner_file_id"):
+        await callback.answer("Set a Custom Banner first before posting!", show_alert=True)
+        return
     if not await db.get_main_channel():
         await callback.answer("Configure Main Channel in Settings first.", show_alert=True)
         return
