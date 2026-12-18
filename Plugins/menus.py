@@ -14,7 +14,12 @@ from aiogram.types import CallbackQuery, Message
 from config import Config, LOGGER
 from database.database import db
 from Plugins.downloading import request_dump_stop
-from Plugins.scheduler import check_all_ongoing, check_single_ongoing, publish_queue_item
+from Plugins.scheduler import (
+    check_all_ongoing,
+    check_single_ongoing,
+    download_cover_file,
+    publish_queue_item,
+)
 from Plugins.scraper import detect_source
 from Plugins.ui_helper import (
     edit_or_anchor_menu,
@@ -564,21 +569,32 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
     )
     redir = await db.get_redirect_base_url()
     markup = kb_read_now(item.get("start_param") or item.get("manga_id") or doc_id, redirect_override=redir)
-    photo = item.get("custom_banner_file_id") or item.get("official_cover")
+    custom_banner = item.get("custom_banner_file_id") or ""
+    official_cover = item.get("official_cover") or ""
+    source = item.get("source") or ""
+
+    photo_payload = custom_banner
+    if not photo_payload and official_cover:
+        photo_payload = await download_cover_file(official_cover, source=source)
 
     try:
-        if photo:
+        if photo_payload:
             await bot.send_photo(
                 chat_id=callback.message.chat.id,
-                photo=photo,
+                photo=photo_payload,
                 caption=caption,
                 parse_mode="HTML",
                 reply_markup=markup,
             )
         else:
+            warn_note = (
+                "\n\n<i>✕ Official cover could not be fetched — set a Custom Banner before posting.</i>"
+                if official_cover
+                else ""
+            )
             await bot.send_message(
                 chat_id=callback.message.chat.id,
-                text=caption,
+                text=caption + warn_note,
                 parse_mode="HTML",
                 reply_markup=markup,
                 disable_web_page_preview=True,

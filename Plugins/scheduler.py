@@ -1,16 +1,22 @@
 import asyncio
 import html
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List
+from io import BytesIO
+from typing import Any, Dict, List, Optional
 
+import aiohttp
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
-from aiogram.types import InlineKeyboardMarkup
+from aiogram.types import BufferedInputFile, InlineKeyboardMarkup
+from PIL import Image
 
 from config import Config, LOGGER
 from database.database import db
 from Plugins.censor import censor_text
 from Plugins.downloading import (
+    CurlAsyncSession,
+    _DEFAULT_HEADERS,
+    _SOURCE_REFERERS,
     dump_manga_chapters,
     is_dump_stopped,
     request_dump_stop,
@@ -27,6 +33,78 @@ IST = timezone(timedelta(hours=5, minutes=30))
 _engine_tasks: List[asyncio.Task] = []
 _dump_lock = asyncio.Lock()
 _ongoing_lock = asyncio.Lock()
+
+
+def _convert_cover_to_jpeg(raw_bytes: bytes) -> Optional[bytes]:
+    """Converts any scraped cover (WebP/PNG/RGBA) to a clean Telegram-safe RGB JPEG."""
+    try:
+        with Image.open(BytesIO(raw_bytes)) as img:
+            if img.mode in ("RGBA", "LA", "P"):
+                bg = Image.new("RGB", img.size, (255, 255, 255))
+                if img.mode == "P":
+                    img = img.convert("RGBA")
+                bg.paste(img, mask=img.split()[-1] if "A" in img.mode else None)
+                rgb = bg
+            elif img.mode != "RGB":
+                rgb = img.convert("RGB")
+            else:
+                rgb = img.copy()
+
+            if rgb.width > 1280:
+                ratio = 1280 / float(rgb.width)
+                rgb = rgb.resize((1280, max(1, int(rgb.height * ratio))), Image.Resampling.LANCZOS)
+
+            out = BytesIO()
+            rgb.save(out, format="JPEG", quality=88, optimize=True)
+            rgb.close()
+            return out.getvalue()
+    except Exception:
+        return None
+
+
+async def download_cover_bytes(url: str, source: str = "") -> Optional[bytes]:
+    """Downloads a scraped cover URL with Referer headers + curl_cffi fallback."""
+    if not url or not str(url).startswith(("http://", "https://")):
+        return None
+
+    headers = dict(_DEFAULT_HEADERS)
+    if source in _SOURCE_REFERERS:
+        headers["Referer"] = _SOURCE_REFERERS[source]
+
+    raw: Optional[bytes] = None
+    try:
+        async with aiohttp.ClientSession(headers=headers) as session:
+            async with session.get(
+                url, headers=headers, timeout=aiohttp.ClientTimeout(total=20)
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.read()
+                    if 0 < len(data) <= Config.MAX_IMAGE_SIZE:
+                        raw = data
+    except Exception:
+        pass
+
+    if not raw and CurlAsyncSession is not None:
+        try:
+            async with CurlAsyncSession(impersonate="chrome124", timeout=20, headers=headers) as c_session:
+                res = await c_session.get(url, headers=headers, timeout=20)
+                if res.status_code == 200 and 0 < len(res.content) <= Config.MAX_IMAGE_SIZE:
+                    raw = res.content
+        except Exception:
+            pass
+
+    if not raw:
+        return None
+
+    return await asyncio.to_thread(_convert_cover_to_jpeg, raw)
+
+
+async def download_cover_file(url: str, source: str = "") -> Optional[BufferedInputFile]:
+    """Returns a Telegram-ready BufferedInputFile for a scraped cover URL."""
+    jpg_bytes = await download_cover_bytes(url, source=source)
+    if not jpg_bytes:
+        return None
+    return BufferedInputFile(jpg_bytes, filename="cover.jpg")
 
 
 # ============================================================
@@ -80,26 +158,50 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
     )
     redir = await db.get_redirect_base_url()
     markup = kb_read_now(start_param, redirect_override=redir)
-    photo = item.get("custom_banner_file_id") or item.get("official_cover")
+    custom_banner = item.get("custom_banner_file_id") or ""
+    official_cover = item.get("official_cover") or ""
+    source = item.get("source") or ""
+
+    cover_bytes: Optional[bytes] = None
+    if not custom_banner and official_cover:
+        cover_bytes = await download_cover_bytes(official_cover, source=source)
+        if not cover_bytes:
+            log.error(f"Cover download failed for {title}; aborting publish to prevent text-only post.")
+            await _notify_log(
+                bot,
+                f"<b>✕ ʙᴀɴɴᴇʀ ᴅᴏᴡɴʟᴏᴀᴅ ғᴀɪʟᴇᴅ</b>\n"
+                f"<blockquote>▸ Title: {html.escape(title)}\n"
+                f"▸ Publish paused (kept in queue) to avoid posting without a banner.\n"
+                f"▸ Set a Custom Banner in /queue and retry.</blockquote>",
+            )
+            return False
 
     sent = False
     for attempt in range(3):
         try:
-            if photo:
-                try:
-                    await bot.send_photo(
-                        chat_id=main_ch,
-                        photo=photo,
-                        caption=caption,
-                        parse_mode="HTML",
-                        reply_markup=markup,
-                    )
-                    sent = True
-                    break
-                except TelegramBadRequest as e:
-                    log.warning(f"Banner/cover failed for {title}, falling back to text: {e}")
-                    photo = None
+            if custom_banner:
+                await bot.send_photo(
+                    chat_id=main_ch,
+                    photo=custom_banner,
+                    caption=caption,
+                    parse_mode="HTML",
+                    reply_markup=markup,
+                )
+                sent = True
+                break
 
+            if cover_bytes:
+                await bot.send_photo(
+                    chat_id=main_ch,
+                    photo=BufferedInputFile(cover_bytes, filename="cover.jpg"),
+                    caption=caption,
+                    parse_mode="HTML",
+                    reply_markup=markup,
+                )
+                sent = True
+                break
+
+            # Only allow text post if neither custom banner nor official cover exists at all
             await bot.send_message(
                 chat_id=main_ch,
                 text=caption,
@@ -111,6 +213,9 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
             break
         except TelegramRetryAfter as e:
             await asyncio.sleep(int(e.retry_after) + 2)
+        except TelegramBadRequest as e:
+            log.error(f"Publish photo TelegramBadRequest for {title}: {e}")
+            break
         except Exception as e:
             log.error(f"Publish attempt {attempt + 1} failed for {title}: {e}")
             await asyncio.sleep(3)
@@ -312,6 +417,7 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
                         new_chapters=newly_uploaded,
                         latest_ch=latest_ch,
                         banner_photo=banner_photo,
+                        source=res.get("source", ""),
                     )
 
             # Update tracker status (auto-stops if Completed)
@@ -342,6 +448,7 @@ async def _post_chapter_update(
     new_chapters: List[str],
     latest_ch: str,
     banner_photo: str = "",
+    source: str = "",
 ) -> None:
     updates_ch = await db.get_updates_channel()
     if not updates_ch:
@@ -367,11 +474,15 @@ async def _post_chapter_update(
     )
 
     try:
-        if banner_photo:
+        photo_payload: Any = banner_photo
+        if banner_photo and str(banner_photo).startswith(("http://", "https://")):
+            photo_payload = await download_cover_file(banner_photo, source=source)
+
+        if photo_payload:
             try:
                 await bot.send_photo(
                     chat_id=updates_ch,
-                    photo=banner_photo,
+                    photo=photo_payload,
                     caption=caption,
                     parse_mode="HTML",
                     reply_markup=markup,
