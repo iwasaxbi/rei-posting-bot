@@ -260,12 +260,11 @@ def _build_under_5mb_pdf_sync(raw_paths: List[str], slices_dir: Path, pdf_path: 
         return False
 
     try:
-        for step_idx, quality in enumerate(_QUALITY_STEPS):
+        for step_idx, (target_w, quality) in enumerate(zip(_WIDTH_STEPS, _QUALITY_STEPS)):
             if is_dump_stopped():
                 return False
 
             if step_idx > 0:
-                target_w = 680 if quality <= 40 else _TARGET_WIDTH
                 _recompress_slices_sync(slice_paths, quality=quality, max_width=target_w)
 
             with open(pdf_path, "wb") as f:
@@ -415,7 +414,7 @@ async def upload_pdf_to_db_channel(
                 document=doc,
                 caption=caption,
                 parse_mode="HTML",
-                request_timeout=120,
+                request_timeout=180,
             )
             return sent.message_id
         except TelegramRetryAfter as e:
