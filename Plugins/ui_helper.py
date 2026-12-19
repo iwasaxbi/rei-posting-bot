@@ -601,6 +601,7 @@ def kb_library_card(batch_id: str, page: int = 0) -> InlineKeyboardMarkup:
                 styled_btn("＋ sᴇɴᴅ ᴛᴏ ǫᴜᴇᴜᴇ", callback_data=f"lqueue:{batch_id}:{page}", style="primary"),
             ],
             [
+                styled_btn("✕ ᴅᴇʟᴇᴛᴇ", callback_data=f"ldel:{batch_id}:{page}", style="danger"),
                 styled_btn("◂ ʙᴀᴄᴋ", callback_data=f"lib:{page}", style="danger"),
             ],
         ]

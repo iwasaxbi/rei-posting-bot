@@ -1211,6 +1211,27 @@ async def cb_library_add_ongoing(callback: CallbackQuery, bot: Bot) -> None:
     await callback.answer("Added to Ongoing Tracker.")
 
 
+@router.callback_query(F.data.startswith("ldel:"))
+async def cb_library_delete(callback: CallbackQuery, bot: Bot) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer("Authorized admins only.", show_alert=True)
+        return
+
+    payload = callback.data[len("ldel:"):]
+    batch_id, page_str = payload.rsplit(":", 1)
+    page = int(page_str)
+
+    await db.recent_batches.delete_one({"_id": batch_id})
+    await callback.answer("Deleted from Library.")
+    await _render_library(
+        bot=bot,
+        user_id=callback.from_user.id,
+        chat_id=callback.message.chat.id,
+        page=page,
+        message_id=callback.message.message_id,
+    )
+
+
 @router.message(Command("track"))
 async def cmd_track_ongoing(message: Message) -> None:
     if not message.from_user or not db.is_admin(message.from_user.id):
