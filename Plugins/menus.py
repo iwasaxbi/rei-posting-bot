@@ -9,19 +9,21 @@ from aiogram.enums import ChatMemberStatus
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
 from config import Config, LOGGER
 from database.database import db
+from Plugins.banner_gen import generate_manhwa_banner
 from Plugins.downloading import request_dump_stop
 from Plugins.scheduler import (
     check_all_ongoing,
     check_single_ongoing,
+    download_cover_bytes,
     download_cover_file,
     publish_queue_item,
     rescrape_manga_by_id,
 )
-from Plugins.scraper import detect_source
+from Plugins.scraper import detect_source, scrape_manga_url
 from Plugins.ui_helper import (
     edit_or_anchor_menu,
     format_library_card,
@@ -1085,6 +1087,76 @@ async def cmd_rescrape(message: Message, bot: Bot) -> None:
         f"<b>↻ HD Rescrape queued</b> for <code>{html.escape(manga_id)}</code>. Check Log Channel for progress.",
         parse_mode="HTML",
     )
+
+
+@router.message(Command("banner"))
+async def cmd_banner_preview(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_admin(message.from_user.id):
+        await message.answer(Config.MESSAGES["PRIVATE_LOCK"])
+        return
+
+    urls = _URL_RE.findall(message.text or "")
+    if not urls or not detect_source(urls[0]):
+        await message.answer(
+            "<b>Usage:</b> <code>/banner &lt;manhwa_url&gt;</code>\n"
+            "<i>Supported: hentai20, hentai18, manhwa18.</i>",
+            parse_mode="HTML",
+        )
+        return
+
+    url = urls[0].strip()
+    status_msg = await message.answer(
+        "<b>↻ ɢᴇɴᴇʀᴀᴛɪɴɢ ʜᴅ ʙᴀɴɴᴇʀ ᴘʀᴇᴠɪᴇᴡ...</b>",
+        parse_mode="HTML",
+    )
+
+    try:
+        res = await scrape_manga_url(url)
+        if not res.get("ok"):
+            await status_msg.edit_text(
+                f"<b>✕ sᴄʀᴀᴘᴇ ғᴀɪʟᴇᴅ</b>\n<blockquote>▸ {html.escape(str(res.get('error', 'Unknown')))}</blockquote>",
+                parse_mode="HTML",
+            )
+            return
+
+        cover_url = res.get("official_cover") or ""
+        cover_bytes = await download_cover_bytes(cover_url, source=res.get("source", ""))
+        if not cover_bytes:
+            await status_msg.edit_text(
+                "<b>✕ ᴄᴏᴠᴇʀ ᴅᴏᴡɴʟᴏᴀᴅ ғᴀɪʟᴇᴅ</b>\n<blockquote>▸ Official cover could not be fetched from source.</blockquote>",
+                parse_mode="HTML",
+            )
+            return
+
+        banner_bytes = await generate_manhwa_banner(
+            cover_bytes=cover_bytes,
+            title=res.get("title") or "Untitled",
+            synopsis=res.get("synopsis") or "",
+        )
+        if not banner_bytes:
+            await status_msg.edit_text(
+                "<b>✕ ʙᴀɴɴᴇʀ ɢᴇɴᴇʀᴀᴛɪᴏɴ ғᴀɪʟᴇᴅ</b>",
+                parse_mode="HTML",
+            )
+            return
+
+        await bot.send_photo(
+            chat_id=message.chat.id,
+            photo=BufferedInputFile(banner_bytes, filename="banner_preview.jpg"),
+            caption=(
+                f"<b>◈ ʙᴀɴɴᴇʀ ᴘʀᴇᴠɪᴇᴡ</b>\n"
+                f"<blockquote>▸ ᴛɪᴛʟᴇ : <code>{html.escape(res.get('title') or 'Untitled')}</code>\n"
+                f"▸ sᴏᴜʀᴄᴇ : <code>{html.escape(res.get('source') or 'unknown')}</code></blockquote>"
+            ),
+            parse_mode="HTML",
+        )
+        await safe_delete_message(bot, message.chat.id, status_msg.message_id)
+    except Exception as e:
+        log.error(f"cmd_banner_preview error: {e}", exc_info=True)
+        await status_msg.edit_text(
+            f"<b>✕ ᴇʀʀᴏʀ</b>\n<blockquote>▸ <code>{html.escape(str(e)[:160])}</code></blockquote>",
+            parse_mode="HTML",
+        )
 
 
 # ============================================================
