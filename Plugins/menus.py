@@ -1271,14 +1271,15 @@ async def cmd_track_ongoing(message: Message) -> None:
     parts = (message.text or "").split()
     if len(parts) < 3:
         await message.answer(
-            "<b>Usage:</b> <code>/track &lt;read_now_link_or_id&gt; &lt;manhwa_url&gt;</code>\n"
-            "<i>Paste the Main Channel READ NOW link (or ID) + site URL. Auto-decodes Base64 links.</i>",
+            "<b>Usage:</b> <code>/track &lt;read_now_link_or_id&gt; &lt;manhwa_url&gt; [last_ch]</code>\n"
+            "<i>Auto-decodes links and auto-detects title &amp; latest chapter from source.</i>",
             parse_mode="HTML",
         )
         return
 
     manga_id = _extract_manga_id(parts[1])
     url = parts[2].strip().rstrip("/")
+    manual_ch = parts[3].strip() if len(parts) >= 4 else ""
     source = detect_source(url)
     if not source:
         await message.answer("<b>✕ Unsupported or invalid Manhwa URL.</b>", parse_mode="HTML")
@@ -1287,8 +1288,29 @@ async def cmd_track_ongoing(message: Message) -> None:
     item = await db.get_library_item(manga_id)
     title = str((item or {}).get("title") or url.split("/")[-1].replace("-", " ").title())
     msg_ids = (item or {}).get("message_ids") or []
-    last_ch = str(len(msg_ids) if msg_ids else ((item or {}).get("file_count") or "0"))
+    db_ch_count = len(msg_ids) if msg_ids else int((item or {}).get("file_count") or 0)
+    last_ch = manual_ch if manual_ch else str(db_ch_count)
     banner = str((item or {}).get("banner_photo") or "")
+
+    status_msg = None
+    if not manual_ch and db_ch_count == 0:
+        status_msg = await message.answer(
+            "<b>↻ sʏɴᴄɪɴɢ ᴛɪᴛʟᴇ &amp; ᴄʜᴀᴘᴛᴇʀs ғʀᴏᴍ sᴏᴜʀᴄᴇ...</b>",
+            parse_mode="HTML",
+        )
+        try:
+            res = await scrape_manga_url(url)
+            if res.get("ok"):
+                if res.get("title"):
+                    title = str(res["title"]).strip()
+                chapters = res.get("chapters") or []
+                scraped_ch = res.get("chapters_count") or len(chapters)
+                if scraped_ch:
+                    last_ch = str(scraped_ch)
+                if not banner and res.get("official_cover"):
+                    banner = str(res["official_cover"]).strip()
+        except Exception as e:
+            log.warning(f"cmd_track_ongoing auto-scrape failed for {manga_id}: {e}")
 
     await db.track_ongoing_manga(
         manga_id=manga_id,
@@ -1304,12 +1326,17 @@ async def cmd_track_ongoing(message: Message) -> None:
         {"_id": manga_id},
         {"$set": {"manga_link": url, "source": source, "manga_status": "Ongoing"}},
     )
-    await message.answer(
+
+    done_text = (
         f"<b>✓ ᴀᴅᴅᴇᴅ ᴛᴏ ᴏɴɢᴏɪɴɢ</b>\n"
         f"<blockquote>▸ ɪᴅ : <code>{html.escape(manga_id)}</code>\n"
-        f"▸ ᴛɪᴛʟᴇ : <code>{html.escape(title)}</code></blockquote>",
-        parse_mode="HTML",
+        f"▸ ᴛɪᴛʟᴇ : <code>{html.escape(title)}</code>\n"
+        f"▸ ʟᴀsᴛ ᴄʜᴀᴘᴛᴇʀ : <code>{html.escape(last_ch)}</code></blockquote>"
     )
+    if status_msg:
+        await status_msg.edit_text(done_text, parse_mode="HTML")
+    else:
+        await message.answer(done_text, parse_mode="HTML")
 
 
 @router.message(Command("rescrape"))
