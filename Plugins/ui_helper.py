@@ -263,6 +263,14 @@ async def edit_or_anchor_menu(
 # ============================================================
 # ◆ MAIN CHANNEL POST FORMATTER & READ NOW BUTTON
 # ============================================================
+def escape_no_link(text: str) -> str:
+    """
+    HTML-escapes text and inserts a zero-width space after dots so Telegram
+    never auto-links titles like 'KinkFolder.ZIP' as invalid URLs.
+    """
+    return html.escape(str(text or "")).replace(".", ".\u200b")
+
+
 def format_main_post_caption(
     title: str,
     manga_type: str,
@@ -272,7 +280,7 @@ def format_main_post_caption(
 ) -> str:
     """Exact Main Channel HTML caption layout with anti-ban word censoring."""
     clean_title, clean_synopsis = censor_caption_fields(title, synopsis)
-    safe_title = html.escape(clean_title or "Untitled")
+    safe_title = escape_no_link(clean_title or "Untitled")
     safe_type = html.escape(manga_type or "Manhwa")
     safe_chapters = html.escape(str(chapters or "0"))
     safe_status = html.escape(status or "Ongoing")
@@ -295,7 +303,7 @@ def format_update_post_caption(
 ) -> str:
     """Clean Updates Channel HTML caption with anti-ban title censoring."""
     clean_title, _ = censor_caption_fields(title, "")
-    safe_title = html.escape(clean_title or "Untitled")
+    safe_title = escape_no_link(clean_title or "Untitled")
     safe_ch = html.escape(str(chapters_label or "New"))
     safe_url = html.escape(read_url or Config.MAIN_CHANNEL_URL, quote=True)
 
@@ -609,7 +617,7 @@ def kb_library_card(batch_id: str, page: int = 0) -> InlineKeyboardMarkup:
 
 
 def format_queue_card(item: Dict[str, Any]) -> str:
-    title = html.escape(item.get("title") or "Pending Scrape")
+    title = escape_no_link(item.get("title") or "Pending Scrape")
     chapters = html.escape(str(item.get("chapters_count") or "0"))
     status = html.escape(item.get("status") or "Ongoing")
     dump_state = "✓ ʀᴇᴀᴅʏ ᴛᴏ ᴘᴏsᴛ" if item.get("ready_to_post") else "↻ ᴅᴜᴍᴘɪɴɢ ᴘᴅғs..."
@@ -631,7 +639,7 @@ def format_queue_card(item: Dict[str, Any]) -> str:
 
 
 def format_library_card(item: Dict[str, Any]) -> str:
-    title = html.escape(item.get("title") or str(item.get("_id") or "Untitled"))
+    title = escape_no_link(item.get("title") or str(item.get("_id") or "Untitled"))
     manga_id = html.escape(str(item.get("manga_id") or item.get("_id") or "N/A"))
     msg_ids = item.get("message_ids") or []
     ch_count = html.escape(str(len(msg_ids) if msg_ids else (item.get("file_count") or 0)))

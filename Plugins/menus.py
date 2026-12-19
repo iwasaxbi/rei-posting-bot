@@ -613,7 +613,7 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
         await callback.answer("Item not found.", show_alert=True)
         return
 
-    await callback.answer("Sending post preview...")
+    await callback.answer("Generating HD preview...")
     caption = format_main_post_caption(
         title=item.get("title") or "Untitled",
         manga_type=item.get("manga_type") or "Manhwa",
@@ -629,7 +629,17 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
 
     photo_payload = custom_banner
     if not photo_payload and official_cover:
-        photo_payload = await download_cover_file(official_cover, source=source)
+        cover_bytes = await download_cover_bytes(official_cover, source=source)
+        if cover_bytes:
+            banner_bytes = await generate_manhwa_banner(
+                cover_bytes=cover_bytes,
+                title=item.get("title") or "Untitled",
+                synopsis=item.get("synopsis") or "",
+            )
+            if banner_bytes:
+                photo_payload = BufferedInputFile(banner_bytes, filename="banner_preview.jpg")
+            else:
+                photo_payload = BufferedInputFile(cover_bytes, filename="cover_preview.jpg")
 
     try:
         if photo_payload:
