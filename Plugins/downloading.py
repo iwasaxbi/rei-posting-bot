@@ -45,18 +45,19 @@ _DEFAULT_HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 
-# Keep concurrency modest for Render 512 MB RAM safety
-_MAX_IMAGE_CONCURRENCY = 5
+# Azure VPS concurrency (fast downloads, RAM-safe)
+_MAX_IMAGE_CONCURRENCY = 8
 _PDF_BRAND_HANDLE = "@ManhwaFlixHub"
 
-# Seamless Smart Stitch & Strict <5 MB PDF Constants (3-Step Sharpness Floor)
-_TARGET_WIDTH = 720
+# Seamless Smart Stitch & HD VPS PDF Constants (Crisp Panels + Data-Friendly Cap)
+_TARGET_WIDTH = 1080
 _MIN_SLICE_HEIGHT = 4500
 _TARGET_SLICE_HEIGHT = 6000
 _MAX_SLICE_HEIGHT = 8000
-_MAX_TARGET_PDF_BYTES = int(4.8 * 1024 * 1024)  # 4.8 MB strict cap (<5 MB)
-_WIDTH_STEPS = (720, 640, 600)
-_QUALITY_STEPS = (72, 60, 52)
+_MAX_TARGET_PDF_BYTES = int(18 * 1024 * 1024)   # 18 MB sweet-spot cap
+_HARD_MAX_PDF_BYTES = int(48 * 1024 * 1024)     # 48 MB Telegram Bot API safety cap
+_WIDTH_STEPS = (1080, 960, 840)
+_QUALITY_STEPS = (88, 80, 72)
 
 # Global instant hard-stop signal for Clear Queue
 _DUMP_STOP_EVENT = asyncio.Event()
@@ -157,19 +158,41 @@ def _find_gutter_cut_y(canvas: Image.Image, min_y: int, target_y: int, max_y: in
     return best_y
 
 
+def _detect_effective_width(raw_paths: List[str], max_width: int = _TARGET_WIDTH) -> int:
+    """
+    Detects the source chapter's native width so we NEVER upscale smaller
+    images (prevents useless file bloat) while capping huge images at max_width.
+    """
+    for path in raw_paths:
+        try:
+            with Image.open(path) as img:
+                if img.width > 0:
+                    return min(img.width, max_width)
+        except Exception:
+            continue
+    return max_width
+
+
 def _stitch_and_slice_sync(raw_paths: List[str], slices_dir: Path) -> List[str]:
     """
     Stitches raw chapter chunks seamlessly in a RAM-safe rolling buffer and
-    slices them only at detected panel gutters into JPEG pages.
+    slices them only at detected panel gutters into crisp HD JPEG pages.
     """
     slice_paths: List[str] = []
     buffer_img: Optional[Image.Image] = None
     slice_idx = 0
+    effective_width = _detect_effective_width(raw_paths, _TARGET_WIDTH)
 
     def _save_slice(img_to_save: Image.Image) -> None:
         nonlocal slice_idx
         out_path = slices_dir / f"slice_{slice_idx:04d}.jpg"
-        img_to_save.save(out_path, format="JPEG", quality=_QUALITY_STEPS[0], optimize=True)
+        img_to_save.save(
+            out_path,
+            format="JPEG",
+            quality=_QUALITY_STEPS[0],
+            subsampling=0,
+            optimize=True,
+        )
         slice_paths.append(str(out_path))
         slice_idx += 1
 
@@ -179,14 +202,14 @@ def _stitch_and_slice_sync(raw_paths: List[str], slices_dir: Path) -> List[str]:
                 return []
 
             with open(path, "rb") as f:
-                chunk = _open_normalized_rgb(f.read(), _TARGET_WIDTH)
+                chunk = _open_normalized_rgb(f.read(), effective_width)
             if chunk is None:
                 continue
 
             if buffer_img is None:
                 buffer_img = chunk
             else:
-                combined = Image.new("RGB", (_TARGET_WIDTH, buffer_img.height + chunk.height), (255, 255, 255))
+                combined = Image.new("RGB", (effective_width, buffer_img.height + chunk.height), (255, 255, 255))
                 combined.paste(buffer_img, (0, 0))
                 combined.paste(chunk, (0, buffer_img.height))
                 buffer_img.close()
@@ -240,21 +263,22 @@ def _stitch_and_slice_sync(raw_paths: List[str], slices_dir: Path) -> List[str]:
 
 
 def _recompress_slices_sync(slice_paths: List[str], quality: int, max_width: int) -> None:
-    """Re-encodes already stitched slices at a lower quality/width to fit under 5 MB."""
+    """Re-encodes already stitched slices at a lower quality/width to fit under the HD target cap."""
+    subsampling = 0 if quality >= 80 else 2
     for sp in slice_paths:
         with Image.open(sp) as img:
             rgb = img.convert("RGB")
             if rgb.width > max_width:
                 ratio = max_width / float(rgb.width)
                 rgb = rgb.resize((max_width, max(1, int(rgb.height * ratio))), Image.Resampling.LANCZOS)
-            rgb.save(sp, format="JPEG", quality=quality, optimize=True)
+            rgb.save(sp, format="JPEG", quality=quality, subsampling=subsampling, optimize=True)
             rgb.close()
 
 
 def _build_under_5mb_pdf_sync(raw_paths: List[str], slices_dir: Path, pdf_path: str) -> bool:
     """
-    Stitches raw images cleanly, compiles PDF with img2pdf, and adaptively
-    compresses until the PDF is strictly under 5 MB.
+    Stitches raw images cleanly, compiles HD PDF with img2pdf, and adaptively
+    steps down only if the PDF exceeds the 18 MB sweet-spot cap.
     """
     slice_paths = _stitch_and_slice_sync(raw_paths, slices_dir)
     if not slice_paths or is_dump_stopped():
@@ -276,11 +300,11 @@ def _build_under_5mb_pdf_sync(raw_paths: List[str], slices_dir: Path, pdf_path: 
                 if 0 < size <= _MAX_TARGET_PDF_BYTES:
                     return True
                 log.info(
-                    f"PDF size {size / (1024 * 1024):.2f} MB > 4.8 MB at q={quality}; stepping down..."
+                    f"PDF size {size / (1024 * 1024):.2f} MB > 18.0 MB at q={quality}; stepping down..."
                 )
 
-        # Final check even after lowest quality step
-        return os.path.exists(pdf_path) and 0 < os.path.getsize(pdf_path) <= Config.MAX_PDF_SIZE
+        # Final Telegram 50 MB API safety check (48 MB hard cap)
+        return os.path.exists(pdf_path) and 0 < os.path.getsize(pdf_path) <= _HARD_MAX_PDF_BYTES
     except Exception as e:
         log.error(f"PDF build error ({pdf_path}): {e}")
         return False
@@ -437,10 +461,12 @@ async def dump_manga_chapters(
     manga_data: Dict[str, Any],
     db_channel_id: int,
     chapters_subset: Optional[List[Dict[str, str]]] = None,
+    force_rescrape: bool = False,
 ) -> Tuple[List[int], List[str]]:
     """
-    Downloads, stitches, compresses (<5 MB), uploads to Private DB Channel,
+    Downloads, stitches, compiles HD PDFs, uploads to Private DB Channel,
     and maps each chapter in MongoDB. Aborts immediately if Clear Queue is triggered.
+    When force_rescrape=True, re-uploads existing chapters atomically without deleting DB records.
     """
     source = manga_data["source"]
     title = manga_data["title"]
@@ -460,7 +486,7 @@ async def dump_manga_chapters(
         ch_num = str(ch["chapter"])
         ch_url = ch["url"]
 
-        if ch_num in existing_map:
+        if not force_rescrape and ch_num in existing_map:
             continue
 
         work_dir = base_dir / f"{manga_id}_{uuid.uuid4().hex[:8]}"

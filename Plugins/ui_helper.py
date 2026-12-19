@@ -569,6 +569,10 @@ def kb_library_card(batch_id: str, page: int = 0) -> InlineKeyboardMarkup:
                 styled_btn("＋ ᴜᴘᴅᴀᴛᴇ ʙᴀɴɴᴇʀ", callback_data=f"lbanner:{batch_id}:{page}", style="primary"),
             ],
             [
+                styled_btn("↻ ʀᴇsᴄʀᴀᴘᴇ ʜᴅ", callback_data=f"lrescrape:{batch_id}:{page}", style="primary"),
+                styled_btn("＋ sᴇɴᴅ ᴛᴏ ǫᴜᴇᴜᴇ", callback_data=f"lqueue:{batch_id}:{page}", style="primary"),
+            ],
+            [
                 styled_btn("◂ ʙᴀᴄᴋ", callback_data=f"lib:{page}", style="danger"),
             ],
         ]
@@ -611,5 +615,5 @@ def format_library_card(item: Dict[str, Any]) -> str:
         f"▸ sᴛᴀᴛᴜs : <code>{status}</code>\n"
         f"▸ ʙᴀɴɴᴇʀ : <code>{banner_state}</code>"
         f"</blockquote>\n\n"
-        f"<i>Tap ＋ ᴜᴘᴅᴀᴛᴇ ʙᴀɴɴᴇʀ to replace the saved banner (auto-syncs to future chapter updates).</i>"
+        f"<i>Update banner, upgrade chapters to HD with ↻ ʀᴇsᴄʀᴀᴘᴇ ʜᴅ, or re-add unposted stock to Queue.</i>"
     )

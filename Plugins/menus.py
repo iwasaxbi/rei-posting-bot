@@ -6,7 +6,7 @@ from typing import Dict, Optional
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatMemberStatus
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
@@ -19,6 +19,7 @@ from Plugins.scheduler import (
     check_single_ongoing,
     download_cover_file,
     publish_queue_item,
+    rescrape_manga_by_id,
 )
 from Plugins.scraper import detect_source
 from Plugins.ui_helper import (
@@ -964,6 +965,126 @@ async def msg_receive_library_banner(message: Message, state: FSMContext, bot: B
         )
     else:
         await _render_library(bot, uid, chat_id, page)
+
+
+@router.callback_query(F.data.startswith("lrescrape:"))
+async def cb_library_rescrape_hd(callback: CallbackQuery, bot: Bot) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer("Authorized admins only.", show_alert=True)
+        return
+
+    payload = callback.data[len("lrescrape:"):]
+    batch_id, _ = payload.rsplit(":", 1)
+    item = await db.get_library_item(batch_id)
+    if not item:
+        await callback.answer("Library item not found.", show_alert=True)
+        return
+
+    manga_link = str(item.get("manga_link") or "").strip()
+    if not manga_link:
+        ong_doc = await db.ongoing_tracker.find_one({"_id": batch_id})
+        if ong_doc:
+            manga_link = str(ong_doc.get("manga_link") or "").strip()
+
+    if not manga_link:
+        await callback.answer(
+            f"No saved URL for {batch_id}. Use /rescrape {batch_id} <url>",
+            show_alert=True,
+        )
+        return
+
+    await callback.answer("Queued for HD rescrape in background.")
+    spawn_bg_task(rescrape_manga_by_id(bot, batch_id, url_override=manga_link))
+
+
+@router.callback_query(F.data.startswith("lqueue:"))
+async def cb_library_send_to_queue(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer("Authorized admins only.", show_alert=True)
+        return
+
+    payload = callback.data[len("lqueue:"):]
+    batch_id, page_str = payload.rsplit(":", 1)
+    page = int(page_str)
+
+    item = await db.get_library_item(batch_id)
+    if not item:
+        await callback.answer("Library item not found.", show_alert=True)
+        return
+
+    manga_link = str(item.get("manga_link") or "").strip()
+    if manga_link and await db.is_url_in_queue(manga_link):
+        await callback.answer("Already in Post Queue.", show_alert=True)
+        return
+
+    existing_q = await db.queue.find_one({"$or": [{"manga_id": batch_id}, {"batch_id": batch_id}]})
+    if existing_q:
+        await callback.answer("Already in Post Queue.", show_alert=True)
+        return
+
+    source = str(item.get("source") or detect_source(manga_link) or "manhwa18")
+    title = str(item.get("title") or batch_id)
+    ch_ids = item.get("message_ids") or []
+    ch_count = item.get("file_count") or len(ch_ids)
+    banner = str(item.get("banner_photo") or "")
+
+    await db.queue.insert_one(
+        {
+            "manga_link": manga_link,
+            "source": source,
+            "manga_id": batch_id,
+            "batch_id": batch_id,
+            "start_param": batch_id,
+            "title": title,
+            "manga_type": "Manhwa",
+            "chapters_count": ch_count,
+            "status": item.get("manga_status") or "Ongoing",
+            "synopsis": "",
+            "official_cover": banner if banner.startswith(("http://", "https://")) else "",
+            "custom_banner_file_id": banner if banner and not banner.startswith(("http://", "https://")) else "",
+            "ready_to_post": bool(ch_ids),
+        }
+    )
+
+    await callback.answer("Sent to Post Queue (same manga_id).")
+    _cancel_timeout(callback.from_user.id)
+    await state.clear()
+    await _render_queue(
+        bot=bot,
+        user_id=callback.from_user.id,
+        chat_id=callback.message.chat.id,
+        page=0,
+        message_id=callback.message.message_id,
+    )
+
+
+@router.message(Command("rescrape"))
+async def cmd_rescrape(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_admin(message.from_user.id):
+        await message.answer(Config.MESSAGES["PRIVATE_LOCK"])
+        return
+
+    parts = (message.text or "").split()
+    if len(parts) < 2:
+        await message.answer(
+            "<b>Usage:</b> <code>/rescrape &lt;manga_id&gt; [url]</code>\n"
+            "<i>Or open Library → select Manhwa → tap ↻ ʀᴇsᴄʀᴀᴘᴇ ʜᴅ.</i>",
+            parse_mode="HTML",
+        )
+        return
+
+    manga_id = parts[1].strip()
+    url_override = parts[2].strip() if len(parts) >= 3 else ""
+
+    if url_override and not detect_source(url_override):
+        await message.answer("Unsupported or invalid Manhwa URL.", parse_mode="HTML")
+        return
+
+    spawn_bg_task(rescrape_manga_by_id(bot, manga_id, url_override=url_override))
+    await message.answer(
+        f"<b>↻ HD Rescrape queued</b> for <code>{html.escape(manga_id)}</code>. Check Log Channel for progress.",
+        parse_mode="HTML",
+    )
 
 
 # ============================================================

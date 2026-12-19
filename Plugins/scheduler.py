@@ -586,6 +586,125 @@ async def _ongoing_updater_loop(bot: Bot) -> None:
 
 
 # ============================================================
+# ◆ ON-DEMAND HD RESCRAPE ENGINE (LOCK-SAFE & IMMORTALITY-SAFE)
+# ============================================================
+async def rescrape_manga_by_id(
+    bot: Bot,
+    manga_id: str,
+    url_override: str = "",
+) -> None:
+    """
+    Re-dumps all chapters of an existing manga_id using the HD PDF engine
+    under _dump_lock without creating duplicate IDs or breaking Vercel links.
+    """
+    manga_id = str(manga_id).strip()
+    db_ch = await db.get_db_channel()
+    if not db_ch:
+        await _notify_log(
+            bot,
+            f"<b>✕ ʀᴇsᴄʀᴀᴘᴇ ᴀʙᴏʀᴛᴇᴅ</b>\n<blockquote>▸ ID: <code>{html.escape(manga_id)}</code>\n"
+            f"▸ Private DB Channel is not configured.</blockquote>",
+        )
+        return
+
+    manga_link = str(url_override or "").strip()
+    if not manga_link:
+        lib_doc = await db.recent_batches.find_one({"_id": manga_id})
+        if lib_doc:
+            manga_link = str(lib_doc.get("manga_link") or "").strip()
+    if not manga_link:
+        ong_doc = await db.ongoing_tracker.find_one({"_id": manga_id})
+        if ong_doc:
+            manga_link = str(ong_doc.get("manga_link") or "").strip()
+
+    if not manga_link:
+        await _notify_log(
+            bot,
+            f"<b>✕ ʀᴇsᴄʀᴀᴘᴇ ᴀʙᴏʀᴛᴇᴅ — ɴᴏ ᴜʀʟ</b>\n"
+            f"<blockquote>▸ ID: <code>{html.escape(manga_id)}</code>\n"
+            f"▸ No source URL saved. Run <code>/rescrape {html.escape(manga_id)} &lt;url&gt;</code></blockquote>",
+        )
+        return
+
+    async with _dump_lock:
+        try:
+            reset_dump_stop()
+            await _notify_log(
+                bot,
+                f"<b>↻ ʜᴅ ʀᴇsᴄʀᴀᴘᴇ sᴛᴀʀᴛᴇᴅ</b>\n"
+                f"<blockquote>▸ ID: <code>{html.escape(manga_id)}</code>\n"
+                f"▸ URL: <code>{html.escape(manga_link)}</code></blockquote>",
+            )
+
+            res = await scrape_manga_url(manga_link)
+            if is_dump_stopped():
+                log.info(f"HD Rescrape aborted right after scrape ({manga_id}).")
+                return
+
+            if not res.get("ok"):
+                await _notify_log(
+                    bot,
+                    f"<b>✕ ʜᴅ ʀᴇsᴄʀᴀᴘᴇ ғᴀɪʟᴇᴅ</b>\n"
+                    f"<blockquote>▸ ID: <code>{html.escape(manga_id)}</code>\n"
+                    f"▸ Error: {html.escape(str(res.get('error', 'Unknown')))}</blockquote>",
+                )
+                return
+
+            all_msg_ids, newly_uploaded = await dump_manga_chapters(
+                bot=bot,
+                manga_id=manga_id,
+                manga_data=res,
+                db_channel_id=db_ch,
+                force_rescrape=True,
+            )
+
+            if is_dump_stopped():
+                await _notify_log(
+                    bot,
+                    f"<b>✕ ʜᴅ ʀᴇsᴄʀᴀᴘᴇ sᴛᴏᴘᴘᴇᴅ</b>\n"
+                    f"<blockquote>▸ Title: {html.escape(res['title'])}\n"
+                    f"▸ Upgraded before stop: <code>{len(newly_uploaded)}</code> chapters (remaining links intact).</blockquote>",
+                )
+                return
+
+            if all_msg_ids:
+                await db.recent_batches.update_one(
+                    {"_id": manga_id},
+                    {
+                        "$set": {
+                            "source": res.get("source", ""),
+                            "manga_link": manga_link.rstrip("/"),
+                            "manga_status": res.get("status", "Ongoing"),
+                            "updated_at": datetime.now(timezone.utc),
+                        }
+                    },
+                )
+                await _notify_log(
+                    bot,
+                    f"<b>✓ ʜᴅ ʀᴇsᴄʀᴀᴘᴇ ᴄᴏᴍᴘʟᴇᴛᴇ</b>\n"
+                    f"<blockquote>▸ Title: {html.escape(res['title'])}\n"
+                    f"▸ ID: <code>{html.escape(manga_id)}</code>\n"
+                    f"▸ HD Chapters Upgraded: <code>{len(newly_uploaded)}/{len(all_msg_ids)}</code>\n"
+                    f"▸ Existing Vercel / FileStore links now serve HD PDFs automatically.</blockquote>",
+                )
+            else:
+                await _notify_log(
+                    bot,
+                    f"<b>✕ ʜᴅ ʀᴇsᴄʀᴀᴘᴇ ᴇᴍᴘᴛʏ</b>\n"
+                    f"<blockquote>▸ Title: {html.escape(res['title'])}\n"
+                    f"▸ No chapters could be rebuilt.</blockquote>",
+                )
+        except Exception as e:
+            log.error(f"rescrape_manga_by_id error ({manga_id}): {e}", exc_info=True)
+            await _notify_log(
+                bot,
+                f"<b>✕ ʜᴅ ʀᴇsᴄʀᴀᴘᴇ ᴇʀʀᴏʀ</b>\n"
+                f"<blockquote>▸ ID: <code>{html.escape(manga_id)}</code>\n"
+                f"▸ Detail: <code>{html.escape(str(e)[:160])}</code></blockquote>",
+            )
+
+
+# ============================================================
 # ◆ ENGINE LIFECYCLE MANAGEMENT
 # ============================================================
 def start_background_engines(bot: Bot) -> None:
