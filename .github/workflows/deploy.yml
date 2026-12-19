@@ -1,0 +1,40 @@
+name: Auto Deploy Rei Bot to VPS
+
+on:
+  push:
+    branches: ["main"]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Safe Pull, Syntax Check & Restart on VPS
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script_stop: true
+          script: |
+            cd /home/azureuser/rei-bot
+
+            OLD_REQ=$(sha256sum requirements.txt 2>/dev/null || true)
+
+            # 1. Pull latest code (keeps .env and downloads/ untouched)
+            git fetch origin main
+            git pull --ff-only origin main
+
+            # 2. Install deps ONLY if requirements.txt changed
+            NEW_REQ=$(sha256sum requirements.txt 2>/dev/null || true)
+            if [ "$OLD_REQ" != "$NEW_REQ" ]; then
+              /home/azureuser/rei-bot/venv/bin/pip install -r requirements.txt
+            fi
+
+            # 3. Immortality Guard: Syntax check BEFORE restarting
+            /home/azureuser/rei-bot/venv/bin/python3 -m compileall -q Bot.py config.py database Plugins
+
+            # 4. Restart systemd service & verify it is alive
+            sudo systemctl restart rei-bot
+            sleep 3
+            sudo systemctl is-active --quiet rei-bot
+            echo "✅ Rei Bot deployed and running!"
