@@ -21,7 +21,7 @@ class Database:
         # Core collections
         self.bot_config = self.db["bot_config"]
         self.admins_col = self.db["admins"]
-        self.users_col = self.db["users"]
+        self.users_col = self.db["rei_users"]
         self.photo_pools_col = self.db["photo_pools"]
 
         # Manhwa pipeline & shared FileStore bridge
