@@ -538,7 +538,22 @@ async def dump_manga_chapters(
     ordered_chs = sorted(existing_map.keys(), key=chapter_sort_key)
     all_msg_ids = [existing_map[c] for c in ordered_chs]
 
-    if all_msg_ids and not is_dump_stopped():
+    # Merge-Only Safety Guard: never shrink existing message_ids / file_count
+    existing_batch = await db.recent_batches.find_one({"_id": str(manga_id)})
+    prev_ids = list(existing_batch.get("message_ids") or []) if existing_batch else []
+    if len(prev_ids) > len(all_msg_ids):
+        merged = list(all_msg_ids)
+        seen = set(merged)
+        for mid in prev_ids:
+            if mid not in seen:
+                merged.append(mid)
+                seen.add(mid)
+        all_msg_ids = merged
+
+    should_save = bool(all_msg_ids) and (
+        not is_dump_stopped() or (force_rescrape and bool(newly_uploaded))
+    )
+    if should_save:
         await db.save_filestore_batch(
             batch_id=manga_id,
             channel_id=db_channel_id,

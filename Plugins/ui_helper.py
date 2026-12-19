@@ -556,14 +556,18 @@ def kb_library_list(
     page: int,
     total: int,
     per_page: int = 8,
+    queued_ids: Optional[set] = None,
 ) -> InlineKeyboardMarkup:
     rows: List[List[InlineKeyboardButton]] = []
+    q_set = queued_ids or set()
     for item in items:
         batch_id = str(item["_id"])
-        title = (item.get("title") or batch_id)[:28]
-        ch_count = item.get("file_count") or len(item.get("message_ids") or [])
+        title = (item.get("title") or batch_id)[:26]
+        msg_ids = item.get("message_ids") or []
+        ch_count = len(msg_ids) if msg_ids else (item.get("file_count") or 0)
+        status_glyph = "○" if batch_id in q_set else "✓"
         rows.append(
-            [styled_btn(f"◈ {title} ({ch_count} ᴄʜ)", callback_data=f"lcard:{batch_id}:{page}")]
+            [styled_btn(f"{status_glyph} {title} ({ch_count} ᴄʜ)", callback_data=f"lcard:{batch_id}:{page}")]
         )
 
     total_pages = max(1, math.ceil(total / per_page))
@@ -576,7 +580,12 @@ def kb_library_list(
             nav.append(styled_btn("ɴᴇxᴛ ▸", callback_data=f"lib:{page + 1}", style="primary"))
         rows.append(nav)
 
-    rows.append([styled_btn("◂ ʙᴀᴄᴋ", callback_data="home", style="danger")])
+    rows.append(
+        [
+            styled_btn("⌕ sᴇᴀʀᴄʜ", callback_data="lib_search", style="primary"),
+            styled_btn("◂ ʙᴀᴄᴋ", callback_data="home", style="danger"),
+        ]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -585,6 +594,7 @@ def kb_library_card(batch_id: str, page: int = 0) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 styled_btn("＋ ᴜᴘᴅᴀᴛᴇ ʙᴀɴɴᴇʀ", callback_data=f"lbanner:{batch_id}:{page}", style="primary"),
+                styled_btn("＋ ᴀᴅᴅ ᴛᴏ ᴏɴɢᴏɪɴɢ", callback_data=f"longoing:{batch_id}:{page}", style="primary"),
             ],
             [
                 styled_btn("↻ ʀᴇsᴄʀᴀᴘᴇ ʜᴅ", callback_data=f"lrescrape:{batch_id}:{page}", style="primary"),
@@ -622,7 +632,8 @@ def format_queue_card(item: Dict[str, Any]) -> str:
 def format_library_card(item: Dict[str, Any]) -> str:
     title = html.escape(item.get("title") or str(item.get("_id") or "Untitled"))
     manga_id = html.escape(str(item.get("manga_id") or item.get("_id") or "N/A"))
-    ch_count = html.escape(str(item.get("file_count") or len(item.get("message_ids") or [])))
+    msg_ids = item.get("message_ids") or []
+    ch_count = html.escape(str(len(msg_ids) if msg_ids else (item.get("file_count") or 0)))
     status = html.escape(str(item.get("manga_status") or "Posted"))
     banner_state = "✓ sᴀᴠᴇᴅ" if item.get("banner_photo") else "✕ ɴᴏ ʙᴀɴɴᴇʀ sᴀᴠᴇᴅ"
     return (

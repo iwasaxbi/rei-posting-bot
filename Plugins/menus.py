@@ -65,6 +65,7 @@ class BotStates(StatesGroup):
     waiting_manhwa_urls = State()
     waiting_custom_banner = State()
     waiting_library_banner = State()
+    waiting_library_search = State()
     waiting_channel_uid = State()
     waiting_redirect_url = State()
     waiting_pool_photos = State()
@@ -175,6 +176,17 @@ async def _render_queue(
     )
 
 
+async def _get_queued_id_set() -> set:
+    q_docs = await db.queue.find({}, {"manga_id": 1, "batch_id": 1}).to_list(length=500)
+    q_ids = set()
+    for d in q_docs:
+        if d.get("manga_id"):
+            q_ids.add(str(d["manga_id"]))
+        if d.get("batch_id"):
+            q_ids.add(str(d["batch_id"]))
+    return q_ids
+
+
 async def _render_library(
     bot: Bot,
     user_id: int,
@@ -187,17 +199,18 @@ async def _render_library(
         page = max(0, math.ceil(total / 8) - 1)
         items, total = await db.get_library_page(page=page, per_page=8)
 
+    queued_ids = await _get_queued_id_set()
     text = (
         f"<b>◈ ᴍᴀɴʜᴡᴀ ʟɪʙʀᴀʀʏ ({total})</b>\n\n"
-        f"<blockquote>▸ Archive of all dumped &amp; posted Manhwas (Ongoing + Completed).\n"
-        f"▸ Tap any title to view its saved banner or update it for future chapter alerts.</blockquote>"
+        f"<blockquote>▸ ✓ = Posted | ○ = Queued Stock.\n"
+        f"▸ Tap any title to manage banner, rescrape HD, or add to Ongoing.</blockquote>"
     )
     await edit_or_anchor_menu(
         bot=bot,
         user_id=user_id,
         chat_id=chat_id,
         text=text,
-        reply_markup=kb_library_list(items, page=page, total=total),
+        reply_markup=kb_library_list(items, page=page, total=total, queued_ids=queued_ids),
         message_id=message_id,
         photo=db.pick_random_photo("START"),
         media_changed=True,
@@ -418,7 +431,10 @@ async def msg_add_manhwa_urls(message: Message, state: FSMContext, bot: Bot) -> 
         if not source:
             skipped_unsup += 1
             continue
-        if await db.is_url_in_queue(url):
+        norm_url = url.strip().rstrip("/")
+        in_lib = await db.recent_batches.find_one({"manga_link": norm_url})
+        in_ong = await db.ongoing_tracker.find_one({"manga_link": norm_url})
+        if await db.is_url_in_queue(url) or in_lib or in_ong:
             skipped_dup += 1
             continue
         manga_id = await db.next_manga_id()
@@ -653,9 +669,6 @@ async def cb_queue_post_now(callback: CallbackQuery, bot: Bot) -> None:
         return
     if not item.get("ready_to_post"):
         await callback.answer("PDFs are still dumping. Wait until ✓ Ready.", show_alert=True)
-        return
-    if not item.get("custom_banner_file_id"):
-        await callback.answer("Set a Custom Banner first before posting!", show_alert=True)
         return
     if not await db.get_main_channel():
         await callback.answer("Configure Main Channel in Settings first.", show_alert=True)
@@ -1057,6 +1070,194 @@ async def cb_library_send_to_queue(callback: CallbackQuery, state: FSMContext, b
         chat_id=callback.message.chat.id,
         page=0,
         message_id=callback.message.message_id,
+    )
+
+
+@router.callback_query(F.data == "lib_search")
+async def cb_library_search(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer("Authorized admins only.", show_alert=True)
+        return
+    await callback.answer()
+    await state.set_state(BotStates.waiting_library_search)
+    _arm_timeout(bot, callback.from_user.id, callback.message.chat.id, state)
+
+    text = (
+        "<b>⌕ sᴇᴀʀᴄʜ ʟɪʙʀᴀʀʏ</b>\n\n"
+        "<blockquote>▸ Send part of a Manhwa title or its <code>manga_id</code>.\n"
+        "▸ Matching results will appear instantly.</blockquote>"
+    )
+    await edit_or_anchor_menu(
+        bot=bot,
+        user_id=callback.from_user.id,
+        chat_id=callback.message.chat.id,
+        text=text,
+        reply_markup=kb_cancel("lib:0"),
+        message_id=callback.message.message_id,
+        photo=db.pick_random_photo("START"),
+        media_changed=False,
+    )
+
+
+@router.message(BotStates.waiting_library_search)
+async def msg_library_search(message: Message, state: FSMContext, bot: Bot) -> None:
+    if not message.from_user or not db.is_admin(message.from_user.id):
+        return
+
+    uid = message.from_user.id
+    chat_id = message.chat.id
+    query = (message.text or "").strip()
+    spawn_bg_task(safe_delete_message(bot, chat_id, message.message_id))
+
+    if not query:
+        return
+
+    _cancel_timeout(uid)
+    await state.clear()
+
+    safe_rx = re.escape(query[:64])
+    matches = (
+        await db.recent_batches.find(
+            {
+                "$or": [
+                    {"title": {"$regex": safe_rx, "$options": "i"}},
+                    {"_id": {"$regex": safe_rx, "$options": "i"}},
+                ]
+            }
+        )
+        .sort("updated_at", -1)
+        .limit(8)
+        .to_list(length=8)
+    )
+
+    if not matches:
+        await edit_or_anchor_menu(
+            bot=bot,
+            user_id=uid,
+            chat_id=chat_id,
+            text=(
+                f"<b>✕ ɴᴏ ʀᴇsᴜʟᴛs ғᴏᴜɴᴅ</b>\n\n"
+                f"<blockquote>▸ Query: <code>{html.escape(query[:64])}</code>\n"
+                f"▸ Tap ⌕ sᴇᴀʀᴄʜ to try another keyword.</blockquote>"
+            ),
+            reply_markup=kb_library_list([], page=0, total=0),
+            photo=db.pick_random_photo("START"),
+            media_changed=False,
+        )
+        return
+
+    queued_ids = await _get_queued_id_set()
+    await edit_or_anchor_menu(
+        bot=bot,
+        user_id=uid,
+        chat_id=chat_id,
+        text=(
+            f"<b>⌕ sᴇᴀʀᴄʜ ʀᴇsᴜʟᴛs ({len(matches)})</b>\n\n"
+            f"<blockquote>▸ Query: <code>{html.escape(query[:64])}</code>\n"
+            f"▸ ✓ = Posted | ○ = Queued Stock.</blockquote>"
+        ),
+        reply_markup=kb_library_list(matches, page=0, total=len(matches), queued_ids=queued_ids),
+        photo=db.pick_random_photo("START"),
+        media_changed=False,
+    )
+
+
+@router.callback_query(F.data.startswith("longoing:"))
+async def cb_library_add_ongoing(callback: CallbackQuery, bot: Bot) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer("Authorized admins only.", show_alert=True)
+        return
+
+    payload = callback.data[len("longoing:"):]
+    batch_id, _ = payload.rsplit(":", 1)
+    item = await db.get_library_item(batch_id)
+    if not item:
+        await callback.answer("Library item not found.", show_alert=True)
+        return
+
+    existing_ong = await db.ongoing_tracker.find_one({"_id": batch_id})
+    if existing_ong and existing_ong.get("status") == "Ongoing":
+        await callback.answer("Already tracked in Ongoing.", show_alert=True)
+        return
+
+    manga_link = str(item.get("manga_link") or "").strip().rstrip("/")
+    if not manga_link:
+        await callback.answer(
+            f"No URL saved. Use /track {batch_id} <url>",
+            show_alert=True,
+        )
+        return
+
+    source = str(item.get("source") or detect_source(manga_link) or "manhwa18")
+    title = str(item.get("title") or batch_id)
+    msg_ids = item.get("message_ids") or []
+    last_ch = str(len(msg_ids) if msg_ids else (item.get("file_count") or "0"))
+    banner = str(item.get("banner_photo") or "")
+
+    await db.track_ongoing_manga(
+        manga_id=batch_id,
+        source=source,
+        manga_link=manga_link,
+        title=title,
+        last_chapter=last_ch,
+        status="Ongoing",
+        batch_id=batch_id,
+        banner_photo=banner,
+    )
+    await db.recent_batches.update_one(
+        {"_id": batch_id},
+        {"$set": {"manga_status": "Ongoing"}},
+    )
+    await callback.answer("Added to Ongoing Tracker.")
+
+
+@router.message(Command("track"))
+async def cmd_track_ongoing(message: Message) -> None:
+    if not message.from_user or not db.is_admin(message.from_user.id):
+        await message.answer(Config.MESSAGES["PRIVATE_LOCK"])
+        return
+
+    parts = (message.text or "").split()
+    if len(parts) < 3:
+        await message.answer(
+            "<b>Usage:</b> <code>/track &lt;manga_id&gt; &lt;manhwa_url&gt;</code>\n"
+            "<i>Registers an existing posted Manhwa into Ongoing Tracker without duplicates.</i>",
+            parse_mode="HTML",
+        )
+        return
+
+    manga_id = parts[1].strip()
+    url = parts[2].strip().rstrip("/")
+    source = detect_source(url)
+    if not source:
+        await message.answer("<b>✕ Unsupported or invalid Manhwa URL.</b>", parse_mode="HTML")
+        return
+
+    item = await db.get_library_item(manga_id)
+    title = str((item or {}).get("title") or url.split("/")[-1].replace("-", " ").title())
+    msg_ids = (item or {}).get("message_ids") or []
+    last_ch = str(len(msg_ids) if msg_ids else ((item or {}).get("file_count") or "0"))
+    banner = str((item or {}).get("banner_photo") or "")
+
+    await db.track_ongoing_manga(
+        manga_id=manga_id,
+        source=source,
+        manga_link=url,
+        title=title,
+        last_chapter=last_ch,
+        status="Ongoing",
+        batch_id=manga_id,
+        banner_photo=banner,
+    )
+    await db.recent_batches.update_one(
+        {"_id": manga_id},
+        {"$set": {"manga_link": url, "source": source, "manga_status": "Ongoing"}},
+    )
+    await message.answer(
+        f"<b>✓ ᴀᴅᴅᴇᴅ ᴛᴏ ᴏɴɢᴏɪɴɢ</b>\n"
+        f"<blockquote>▸ ɪᴅ : <code>{html.escape(manga_id)}</code>\n"
+        f"▸ ᴛɪᴛʟᴇ : <code>{html.escape(title)}</code></blockquote>",
+        parse_mode="HTML",
     )
 
 
