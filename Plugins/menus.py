@@ -1,8 +1,10 @@
 import asyncio
+import base64
 import html
 import math
 import re
 from typing import Dict, Optional
+from urllib.parse import parse_qs, urlparse
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatMemberStatus
@@ -1232,6 +1234,34 @@ async def cb_library_delete(callback: CallbackQuery, bot: Bot) -> None:
     )
 
 
+def _extract_manga_id(raw_value: str) -> str:
+    """
+    Extracts and auto-decodes manga_id / batch_id from:
+    - Full Telegram/Vercel READ NOW links (?start=...)
+    - Raw Base64 start tokens (e.g. Y2JhdGNoMi0wYWM1MDFkNg -> cbatch2-0ac501d6)
+    - Plain IDs (e.g. m_105, cbatch2-0ac501d6)
+    """
+    token = raw_value.strip()
+    if token.startswith(("http://", "https://")) or "start=" in token:
+        parsed = urlparse(token)
+        qs = parse_qs(parsed.query)
+        if qs.get("start"):
+            token = qs["start"][0].strip()
+
+    if re.match(r"^(m_|cbatch|batch)", token, re.IGNORECASE):
+        return token
+
+    try:
+        padded = token + "=" * (-len(token) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8").strip()
+        if re.fullmatch(r"[A-Za-z0-9_\-:]{3,80}", decoded):
+            return decoded
+    except Exception:
+        pass
+
+    return token
+
+
 @router.message(Command("track"))
 async def cmd_track_ongoing(message: Message) -> None:
     if not message.from_user or not db.is_admin(message.from_user.id):
@@ -1241,13 +1271,13 @@ async def cmd_track_ongoing(message: Message) -> None:
     parts = (message.text or "").split()
     if len(parts) < 3:
         await message.answer(
-            "<b>Usage:</b> <code>/track &lt;manga_id&gt; &lt;manhwa_url&gt;</code>\n"
-            "<i>Registers an existing posted Manhwa into Ongoing Tracker without duplicates.</i>",
+            "<b>Usage:</b> <code>/track &lt;read_now_link_or_id&gt; &lt;manhwa_url&gt;</code>\n"
+            "<i>Paste the Main Channel READ NOW link (or ID) + site URL. Auto-decodes Base64 links.</i>",
             parse_mode="HTML",
         )
         return
 
-    manga_id = parts[1].strip()
+    manga_id = _extract_manga_id(parts[1])
     url = parts[2].strip().rstrip("/")
     source = detect_source(url)
     if not source:
