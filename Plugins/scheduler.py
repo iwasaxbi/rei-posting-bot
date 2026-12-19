@@ -434,7 +434,7 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
                 return
 
             # Unposted Guard: never post updates for a Manhwa still waiting in Post Queue
-            in_queue = await db.queue.find_one(
+            in_queue = await db.post_queue.find_one(
                 {"$or": [{"manga_id": str(manga_id)}, {"batch_id": str(manga_id)}]}
             )
             if in_queue:

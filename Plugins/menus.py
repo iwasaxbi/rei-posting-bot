@@ -177,7 +177,7 @@ async def _render_queue(
 
 
 async def _get_queued_id_set() -> set:
-    q_docs = await db.queue.find({}, {"manga_id": 1, "batch_id": 1}).to_list(length=500)
+    q_docs = await db.post_queue.find({}, {"manga_id": 1, "batch_id": 1}).to_list(length=500)
     q_ids = set()
     for d in q_docs:
         if d.get("manga_id"):
@@ -1032,7 +1032,7 @@ async def cb_library_send_to_queue(callback: CallbackQuery, state: FSMContext, b
         await callback.answer("Already in Post Queue.", show_alert=True)
         return
 
-    existing_q = await db.queue.find_one({"$or": [{"manga_id": batch_id}, {"batch_id": batch_id}]})
+    existing_q = await db.post_queue.find_one({"$or": [{"manga_id": batch_id}, {"batch_id": batch_id}]})
     if existing_q:
         await callback.answer("Already in Post Queue.", show_alert=True)
         return
@@ -1043,7 +1043,7 @@ async def cb_library_send_to_queue(callback: CallbackQuery, state: FSMContext, b
     ch_count = item.get("file_count") or len(ch_ids)
     banner = str(item.get("banner_photo") or "")
 
-    await db.queue.insert_one(
+    await db.post_queue.insert_one(
         {
             "manga_link": manga_link,
             "source": source,
