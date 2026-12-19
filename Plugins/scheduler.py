@@ -12,7 +12,7 @@ from PIL import Image
 
 from config import Config, LOGGER
 from database.database import db
-from Plugins.censor import censor_text
+from Plugins.banner_gen import generate_manhwa_banner
 from Plugins.downloading import (
     CurlAsyncSession,
     _DEFAULT_HEADERS,
@@ -23,7 +23,11 @@ from Plugins.downloading import (
     reset_dump_stop,
 )
 from Plugins.scraper import chapter_sort_key, scrape_manga_url
-from Plugins.ui_helper import format_main_post_caption, kb_read_now, styled_btn
+from Plugins.ui_helper import (
+    format_main_post_caption,
+    format_update_post_caption,
+    kb_read_now,
+)
 
 log = LOGGER(__name__)
 
@@ -162,14 +166,26 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
     official_cover = item.get("official_cover") or ""
     source = item.get("source") or ""
 
-    # Strict Custom-Banner Guard: never publish without an owner-edited banner
-    if not custom_banner:
-        log.warning(f"Publish blocked for {title}: missing custom_banner_file_id.")
+    # Custom Banner override, else Auto-Generate HD Split-Card Banner
+    photo_payload: Any = custom_banner
+    if not photo_payload and official_cover:
+        cover_bytes = await download_cover_bytes(official_cover, source=source)
+        if cover_bytes:
+            banner_bytes = await generate_manhwa_banner(
+                cover_bytes=cover_bytes,
+                title=title,
+                synopsis=synopsis,
+            )
+            if banner_bytes:
+                photo_payload = BufferedInputFile(banner_bytes, filename="banner.jpg")
+
+    if not photo_payload:
+        log.warning(f"Publish blocked for {title}: no custom banner and auto-banner failed.")
         await _notify_log(
             bot,
-            f"<b>✕ ᴘᴜʙʟɪsʜ ʙʟᴏᴄᴋᴇᴅ — ɴᴏ ᴄᴜsᴛᴏᴍ ʙᴀɴɴᴇʀ</b>\n"
+            f"<b>✕ ᴘᴜʙʟɪsʜ ʙʟᴏᴄᴋᴇᴅ — ʙᴀɴɴᴇʀ ғᴀɪʟᴇᴅ</b>\n"
             f"<blockquote>▸ Title: {html.escape(title)}\n"
-            f"▸ Kept safely in queue. Set a Custom Banner in /queue before posting.</blockquote>",
+            f"▸ Kept safely in queue. Attach a Custom Banner in /queue.</blockquote>",
         )
         return False
 
@@ -179,10 +195,11 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
         try:
             sent_msg = await bot.send_photo(
                 chat_id=main_ch,
-                photo=custom_banner,
+                photo=photo_payload,
                 caption=caption,
                 parse_mode="HTML",
                 reply_markup=markup,
+                has_spoiler=True,
             )
             sent = True
             break
@@ -388,23 +405,13 @@ async def _ist_scheduler_loop(bot: Bot) -> None:
             if current_slot in active_slots:
                 last_slot = await db.get_last_posted_slot()
                 if last_slot != slot_key:
-                    item = await db.get_next_ready_in_queue(require_custom_banner=True)
+                    item = await db.get_next_ready_in_queue(require_custom_banner=False)
                     if item:
                         ok = await publish_queue_item(bot, item)
                         if ok:
                             await db.set_last_posted_slot(slot_key)
                     else:
-                        stats = await db.get_queue_stock_stats()
-                        if stats["ready_without_banner"] > 0:
-                            await _notify_log(
-                                bot,
-                                f"<b>✕ sʟᴏᴛ sᴋɪᴘᴘᴇᴅ ({html.escape(current_slot)} ɪsᴛ)</b>\n"
-                                f"<blockquote>▸ Ready Manhwas waiting for Custom Banner: <code>{stats['ready_without_banner']}</code>\n"
-                                f"▸ Dumping PDFs: <code>{stats['dumping']}</code>\n"
-                                f"▸ Open /queue and attach a Custom Banner to resume auto-posting.</blockquote>",
-                            )
-                        else:
-                            log.info(f"IST slot {current_slot} triggered, but queue has no banner-ready Manhwa.")
+                        log.info(f"IST slot {current_slot} triggered, but queue has no ready Manhwa.")
                         await db.set_last_posted_slot(slot_key)
 
             await asyncio.sleep(20)
@@ -426,6 +433,14 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
             if not doc or doc.get("status") != "Ongoing":
                 return
 
+            # Unposted Guard: never post updates for a Manhwa still waiting in Post Queue
+            in_queue = await db.queue.find_one(
+                {"$or": [{"manga_id": str(manga_id)}, {"batch_id": str(manga_id)}]}
+            )
+            if in_queue:
+                log.info(f"Skipping ongoing check for unposted queued Manhwa ({manga_id}).")
+                return
+
             db_ch = await db.get_db_channel()
             if not db_ch:
                 return
@@ -441,14 +456,15 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
             ]
 
             if new_chapters:
-                reset_dump_stop()
-                _, newly_uploaded = await dump_manga_chapters(
-                    bot=bot,
-                    manga_id=manga_id,
-                    manga_data=res,
-                    db_channel_id=db_ch,
-                    chapters_subset=new_chapters,
-                )
+                async with _dump_lock:
+                    reset_dump_stop()
+                    _, newly_uploaded = await dump_manga_chapters(
+                        bot=bot,
+                        manga_id=manga_id,
+                        manga_data=res,
+                        db_channel_id=db_ch,
+                        chapters_subset=new_chapters,
+                    )
 
                 banner_photo = doc.get("banner_photo") or res.get("official_cover") or ""
                 if newly_uploaded:
@@ -462,6 +478,7 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
                         latest_ch=latest_ch,
                         banner_photo=banner_photo,
                         source=res.get("source", ""),
+                        synopsis=res.get("synopsis", ""),
                     )
                     await _notify_log(
                         bot,
@@ -506,44 +523,62 @@ async def _post_chapter_update(
     latest_ch: str,
     banner_photo: str = "",
     source: str = "",
+    synopsis: str = "",
 ) -> None:
     updates_ch = await db.get_updates_channel()
     if not updates_ch:
         return
 
-    safe_title = html.escape(censor_text(title))
-    if len(new_chapters) == 1:
-        ch_line = f"ᴄʜᴀᴘᴛᴇʀ {_pad_chapter(latest_ch)} ɪs ᴏᴜᴛ!"
-    else:
-        ch_line = f"ᴄʜᴀᴘᴛᴇʀs {_pad_chapter(new_chapters[0])}–{_pad_chapter(latest_ch)} ᴀʀᴇ ᴏᴜᴛ!"
-
-    caption = (
-        f"<blockquote><b>❐ {safe_title} {html.escape(ch_line)}</b></blockquote>\n\n"
-        f"<b>➥ ʀᴇᴀᴅ ɴᴏᴡ</b>"
+    chapters_label = (
+        str(latest_ch)
+        if len(new_chapters) == 1
+        else f"{new_chapters[0]} - {latest_ch}"
     )
     redir = await db.get_redirect_base_url()
     start_param = f"{manga_id}_ch{latest_ch}"
     read_url = Config.build_read_url(start_param, redirect_override=redir)
-    markup = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [styled_btn("• ᴄʟɪᴄᴋ ʜᴇʀᴇ ᴛᴏ ʀᴇᴀᴅ •", url=read_url, style="primary")]
-        ]
+    caption = format_update_post_caption(
+        title=title,
+        chapters_label=chapters_label,
+        read_url=read_url,
     )
+    markup = kb_read_now(start_param, redirect_override=redir)
 
     try:
         photo_payload: Any = banner_photo
+        generated_new = False
         if banner_photo and str(banner_photo).startswith(("http://", "https://")):
-            photo_payload = await download_cover_file(banner_photo, source=source)
+            cover_bytes = await download_cover_bytes(banner_photo, source=source)
+            if cover_bytes:
+                banner_bytes = await generate_manhwa_banner(
+                    cover_bytes=cover_bytes,
+                    title=title,
+                    synopsis=synopsis,
+                )
+                if banner_bytes:
+                    photo_payload = BufferedInputFile(banner_bytes, filename="update_banner.jpg")
+                    generated_new = True
+                else:
+                    photo_payload = BufferedInputFile(cover_bytes, filename="cover.jpg")
 
         if photo_payload:
             try:
-                await bot.send_photo(
+                sent_msg = await bot.send_photo(
                     chat_id=updates_ch,
                     photo=photo_payload,
                     caption=caption,
                     parse_mode="HTML",
                     reply_markup=markup,
+                    has_spoiler=False,
                 )
+                if generated_new and sent_msg and getattr(sent_msg, "photo", None):
+                    fid = sent_msg.photo[-1].file_id
+                    await db.ongoing_tracker.update_one(
+                        {"_id": str(manga_id)}, {"$set": {"banner_photo": fid}}
+                    )
+                    await db.recent_batches.update_one(
+                        {"_id": str(manga_id)}, {"$set": {"banner_photo": fid}}
+                    )
                 return
             except TelegramBadRequest as e:
                 log.warning(f"Update banner failed for {title}, falling back to text: {e}")

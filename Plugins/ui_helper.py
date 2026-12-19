@@ -288,10 +288,28 @@ def format_main_post_caption(
     )
 
 
+def format_update_post_caption(
+    title: str,
+    chapters_label: str,
+    read_url: str,
+) -> str:
+    """Clean Updates Channel HTML caption with anti-ban title censoring."""
+    clean_title, _ = censor_caption_fields(title, "")
+    safe_title = html.escape(clean_title or "Untitled")
+    safe_ch = html.escape(str(chapters_label or "New"))
+    safe_url = html.escape(read_url or Config.MAIN_CHANNEL_URL, quote=True)
+
+    return (
+        f"<blockquote><b>{safe_title}</b></blockquote>\n\n"
+        f"➥ <b>ᴄʜᴀᴘᴛᴇʀ {safe_ch} ᴜᴘᴅᴀᴛᴇᴅ</b>\n"
+        f'➥ <a href="{safe_url}"><b>ʀᴇᴀᴅ ʜᴇʀᴇ</b></a>'
+    )
+
+
 def kb_read_now(start_param: str, redirect_override: str = "") -> InlineKeyboardMarkup:
     url = Config.build_read_url(start_param, redirect_override=redirect_override)
     return InlineKeyboardMarkup(
-        inline_keyboard=[[styled_btn("READ NOW ‼️", url=url, style="primary")]]
+        inline_keyboard=[[styled_btn("𝙍𝙀𝘼𝘿 𝙉𝙊𝙒 ‼️", url=url, style="primary")]]
     )
 
 
@@ -587,7 +605,7 @@ def format_queue_card(item: Dict[str, Any]) -> str:
     banner_state = (
         "✓ ᴄᴜsᴛᴏᴍ ʙᴀɴɴᴇʀ sᴇᴛ"
         if item.get("custom_banner_file_id")
-        else "◈ ᴜsɪɴɢ ᴏғғɪᴄɪᴀʟ ᴄᴏᴠᴇʀ"
+        else "✦ ᴀᴜᴛᴏ ʜᴅ ʙᴀɴɴᴇʀ"
     )
     return (
         f"<b>◈ {title}</b>\n\n"
