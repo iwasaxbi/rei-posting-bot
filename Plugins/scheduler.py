@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import html
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -450,10 +451,20 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
                 return
 
             existing_map = await db.get_manga_chapter_map(manga_id)
-            new_chapters = [
-                ch for ch in res.get("chapters", [])
-                if str(ch["chapter"]) not in existing_map
-            ]
+            last_tracked = str(doc.get("last_chapter") or "").strip()
+            is_legacy = not str(manga_id).lower().startswith("m_")
+            if (is_legacy or not existing_map) and last_tracked and last_tracked != "0":
+                cutoff_key = chapter_sort_key(last_tracked)
+                new_chapters = [
+                    ch for ch in res.get("chapters", [])
+                    if str(ch["chapter"]) not in existing_map
+                    and chapter_sort_key(str(ch["chapter"])) > cutoff_key
+                ]
+            else:
+                new_chapters = [
+                    ch for ch in res.get("chapters", [])
+                    if str(ch["chapter"]) not in existing_map
+                ]
 
             if new_chapters:
                 async with _dump_lock:
@@ -535,7 +546,14 @@ async def _post_chapter_update(
         else f"{new_chapters[0]} - {latest_ch}"
     )
     redir = await db.get_redirect_base_url()
-    start_param = f"{manga_id}_ch{latest_ch}"
+    if str(manga_id).lower().startswith(("cbatch", "batch")):
+        start_param = (
+            base64.urlsafe_b64encode(str(manga_id).encode("utf-8"))
+            .decode("ascii")
+            .rstrip("=")
+        )
+    else:
+        start_param = f"{manga_id}_ch{latest_ch}"
     read_url = Config.build_read_url(start_param, redirect_override=redir)
     caption = format_update_post_caption(
         title=title,
