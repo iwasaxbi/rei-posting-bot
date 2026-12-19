@@ -49,15 +49,15 @@ _DEFAULT_HEADERS = {
 _MAX_IMAGE_CONCURRENCY = 8
 _PDF_BRAND_HANDLE = "@ManhwaFlixHub"
 
-# Seamless Smart Stitch & HD VPS PDF Constants (Crisp Panels + Instant Scroll + 12 MB Cap)
-_TARGET_WIDTH = 1080
-_MIN_SLICE_HEIGHT = 2200
-_TARGET_SLICE_HEIGHT = 3000
-_MAX_SLICE_HEIGHT = 4000
-_MAX_TARGET_PDF_BYTES = int(12 * 1024 * 1024)   # 12 MB sweet-spot cap
+# Seamless Smart Stitch & Smooth-Scroll HD Constants (800px + Fast-Decode + <10 MB Cap)
+_TARGET_WIDTH = 800
+_MIN_SLICE_HEIGHT = 1400
+_TARGET_SLICE_HEIGHT = 1800
+_MAX_SLICE_HEIGHT = 2400
+_MAX_TARGET_PDF_BYTES = int(9.5 * 1024 * 1024)  # 9.5 MB strict cap (always <10 MB)
 _HARD_MAX_PDF_BYTES = int(48 * 1024 * 1024)     # 48 MB Telegram Bot API safety cap
-_WIDTH_STEPS = (1080, 960, 840)
-_QUALITY_STEPS = (82, 76, 68)
+_WIDTH_STEPS = (800, 740, 680)
+_QUALITY_STEPS = (82, 75, 68)
 
 # Global instant hard-stop signal for Clear Queue
 _DUMP_STOP_EVENT = asyncio.Event()
@@ -190,7 +190,8 @@ def _stitch_and_slice_sync(raw_paths: List[str], slices_dir: Path) -> List[str]:
             out_path,
             format="JPEG",
             quality=_QUALITY_STEPS[0],
-            subsampling=1,
+            subsampling=2,
+            progressive=False,
             optimize=True,
         )
         slice_paths.append(str(out_path))
@@ -263,15 +264,21 @@ def _stitch_and_slice_sync(raw_paths: List[str], slices_dir: Path) -> List[str]:
 
 
 def _recompress_slices_sync(slice_paths: List[str], quality: int, max_width: int) -> None:
-    """Re-encodes already stitched slices at a lower quality/width to fit under the HD target cap."""
-    subsampling = 1 if quality >= 76 else 2
+    """Re-encodes already stitched slices at a lower quality/width to fit strictly under 10 MB."""
     for sp in slice_paths:
         with Image.open(sp) as img:
             rgb = img.convert("RGB")
             if rgb.width > max_width:
                 ratio = max_width / float(rgb.width)
                 rgb = rgb.resize((max_width, max(1, int(rgb.height * ratio))), Image.Resampling.LANCZOS)
-            rgb.save(sp, format="JPEG", quality=quality, subsampling=subsampling, optimize=True)
+            rgb.save(
+                sp,
+                format="JPEG",
+                quality=quality,
+                subsampling=2,
+                progressive=False,
+                optimize=True,
+            )
             rgb.close()
 
 
@@ -300,7 +307,7 @@ def _build_under_5mb_pdf_sync(raw_paths: List[str], slices_dir: Path, pdf_path: 
                 if 0 < size <= _MAX_TARGET_PDF_BYTES:
                     return True
                 log.info(
-                    f"PDF size {size / (1024 * 1024):.2f} MB > 12.0 MB at q={quality}; stepping down..."
+                    f"PDF size {size / (1024 * 1024):.2f} MB > 9.5 MB at q={quality}; stepping down..."
                 )
 
         # Final Telegram 50 MB API safety check (48 MB hard cap)
