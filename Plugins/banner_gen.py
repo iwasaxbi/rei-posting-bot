@@ -13,6 +13,21 @@ _W, _H = 1920, 1080
 _LEFT_W = 864  # 45% cover panel
 _RIGHT_X = _LEFT_W
 
+_BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_FONTS_DIR = os.path.join(_BASE_DIR, "fonts")
+
+_DISPLAY_FONT_PATHS = (
+    os.path.join(_FONTS_DIR, "BebasNeue-Regular.ttf"),
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "C:/Windows/Fonts/arialbd.ttf",
+)
+
+_SC_FONT_PATHS = (
+    os.path.join(_FONTS_DIR, "AlegreyaSansSC-Medium.ttf"),
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "C:/Windows/Fonts/arial.ttf",
+)
+
 _BOLD_FONT_PATHS = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
@@ -28,8 +43,14 @@ _REG_FONT_PATHS = (
 )
 
 
-def _load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
-    paths = _BOLD_FONT_PATHS if bold else _REG_FONT_PATHS
+def _load_font(size: int, bold: bool = False, style: str = "ui") -> ImageFont.FreeTypeFont:
+    if style == "display":
+        paths = _DISPLAY_FONT_PATHS
+    elif style == "sc":
+        paths = _SC_FONT_PATHS
+    else:
+        paths = _BOLD_FONT_PATHS if bold else _REG_FONT_PATHS
+
     for p in paths:
         if os.path.exists(p):
             try:
@@ -69,6 +90,42 @@ def _draw_bottom_gradient(canvas: Image.Image, width: int, height: int) -> None:
     canvas.paste(overlay, (0, height - grad_h), overlay)
 
 
+def _draw_right_soft_gradient(canvas: Image.Image, start_x: int, total_w: int, height: int) -> None:
+    """Applies a subtle light-grey bottom fade on the right panel to match the reference."""
+    right_w = total_w - start_x
+    grad_h = int(height * 0.36)
+    overlay = Image.new("RGBA", (right_w, grad_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    for y in range(grad_h):
+        alpha = int(52 * ((y / float(grad_h)) ** 1.2))
+        draw.line([(0, y), (right_w, y)], fill=(130, 134, 142, alpha))
+    canvas.paste(overlay, (start_x, height - grad_h), overlay)
+
+
+def _draw_right_soft_gradient(canvas: Image.Image, start_x: int, total_w: int, height: int) -> None:
+    """Applies a subtle light-grey bottom fade on the right panel to match the reference."""
+    right_w = total_w - start_x
+    grad_h = int(height * 0.36)
+    overlay = Image.new("RGBA", (right_w, grad_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    for y in range(grad_h):
+        alpha = int(52 * ((y / float(grad_h)) ** 1.2))
+        draw.line([(0, y), (right_w, y)], fill=(130, 134, 142, alpha))
+    canvas.paste(overlay, (start_x, height - grad_h), overlay)
+
+
+def _draw_right_soft_gradient(canvas: Image.Image, start_x: int, total_w: int, height: int) -> None:
+    """Applies a subtle light-grey bottom fade on the right panel to match the reference."""
+    right_w = total_w - start_x
+    grad_h = int(height * 0.36)
+    overlay = Image.new("RGBA", (right_w, grad_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    for y in range(grad_h):
+        alpha = int(52 * ((y / float(grad_h)) ** 1.2))
+        draw.line([(0, y), (right_w, y)], fill=(130, 134, 142, alpha))
+    canvas.paste(overlay, (start_x, height - grad_h), overlay)
+
+
 def _build_banner_sync(
     cover_bytes: bytes,
     title: str,
@@ -89,18 +146,19 @@ def _build_banner_sync(
         canvas.paste(cover_fitted, (0, 0))
 
     _draw_bottom_gradient(canvas, _LEFT_W, _H)
+    _draw_right_soft_gradient(canvas, _RIGHT_X, _W, _H)
     draw = ImageDraw.Draw(canvas)
 
     # Subtle vertical separator shadow between left & right panels
     draw.line([(_LEFT_W, 0), (_LEFT_W, _H)], fill=(225, 228, 234, 255), width=2)
 
-    # Left panel bottom overlay text + vertical bar + Brand
-    f_left_syn = _load_font(17, bold=False)
-    f_left_brand = _load_font(34, bold=True)
-    left_syn_lines = textwrap.wrap(clean_syn[:220], width=42)[:4]
+    # Left panel bottom overlay text (Small Caps) + vertical bar + Condensed Brand
+    f_left_syn = _load_font(19, style="sc")
+    f_left_brand = _load_font(48, style="display")
+    left_syn_lines = textwrap.wrap(clean_syn[:230], width=44)[:4]
     ly = _H - 165
     for line in left_syn_lines:
-        draw.text((195, ly), line, font=f_left_syn, fill=(235, 238, 242, 235))
+        draw.text((195, ly), line, font=f_left_syn, fill=(238, 240, 244, 240))
         ly += 23
 
     # 3 white dots under left synopsis
@@ -111,21 +169,21 @@ def _build_banner_sync(
         draw.ellipse([dx - r, dot_y - r, dx + r, dot_y + r], fill=fill)
 
     # Vertical divider & Brand on bottom-right of left panel
-    draw.line([(610, _H - 165), (610, _H - 58)], fill=(255, 255, 255, 210), width=3)
-    draw.text((628, _H - 155), brand_top, font=f_left_brand, fill=(255, 255, 255, 255))
-    draw.text((628, _H - 115), brand_bottom, font=f_left_brand, fill=(255, 255, 255, 255))
+    draw.line([(610, _H - 165), (610, _H - 58)], fill=(255, 255, 255, 215), width=3)
+    draw.text((628, _H - 162), brand_top, font=f_left_brand, fill=(255, 255, 255, 255))
+    draw.text((628, _H - 114), brand_bottom, font=f_left_brand, fill=(255, 255, 255, 255))
 
     # 2. Right Panel: Top Header Bar
     pad_x = _RIGHT_X + 74
     f_hdr_brand = _load_font(26, bold=True)
-    f_hdr_tag = _load_font(19, bold=False)
+    f_hdr_tag = _load_font(21, style="sc")
 
     draw.text((pad_x, 54), brand_top, font=f_hdr_brand, fill=(18, 20, 24, 255))
     draw.text((pad_x, 82), brand_bottom, font=f_hdr_brand, fill=(45, 48, 56, 255))
 
-    tagline = "YOUR HUB FOR THE LATEST MANHWA!"
+    tagline = "Your Hub For The Latest Manhwa!"
     tag_x = _RIGHT_X + 355
-    draw.text((tag_x, 68), tagline, font=f_hdr_tag, fill=(35, 38, 45, 255))
+    draw.text((tag_x, 66), tagline, font=f_hdr_tag, fill=(35, 38, 45, 255))
     draw.line([(tag_x - 20, 98), (tag_x + 410, 98)], fill=(40, 42, 48, 220), width=2)
 
     # Hamburger menu icon (top-right)
@@ -133,26 +191,26 @@ def _build_banner_sync(
     for hy in (66, 77, 88):
         draw.rounded_rectangle([hx, hy, hx + 36, hy + 4], radius=2, fill=(20, 22, 26, 255))
 
-    # 3. Right Panel: Bold Title & Clean Synopsis
-    title_font_size = 58 if len(clean_title) <= 28 else 48
-    f_title = _load_font(title_font_size, bold=True)
-    title_wrap_w = 24 if title_font_size == 58 else 29
+    # 3. Right Panel: Tall Condensed Title & Small-Caps Synopsis (Vertically Balanced)
+    title_font_size = 92 if len(clean_title) <= 28 else 76
+    f_title = _load_font(title_font_size, style="display")
+    title_wrap_w = 26 if title_font_size == 92 else 32
     title_lines = textwrap.wrap(clean_title, width=title_wrap_w)[:2]
 
-    ty = 310
+    ty = 275
     for line in title_lines:
         draw.text((pad_x, ty), line, font=f_title, fill=(15, 17, 22, 255))
-        ty += title_font_size + 10
+        ty += int(title_font_size * 0.92)
 
-    f_syn = _load_font(23, bold=False)
+    f_syn = _load_font(26, style="sc")
     syn_lines = textwrap.wrap(clean_syn[:460], width=62)[:6]
-    sy = ty + 22
+    sy = ty + 24
     for line in syn_lines:
-        draw.text((pad_x, sy), line, font=f_syn, fill=(55, 58, 66, 255))
-        sy += 34
+        draw.text((pad_x, sy), line, font=f_syn, fill=(45, 48, 56, 255))
+        sy += 36
 
     # 4. Action Row: Black "READ NOW" Pill + Bookmark Circle + ">>>"
-    btn_y = max(sy + 44, 650)
+    btn_y = max(sy + 48, 695)
     pill_w, pill_h = 240, 68
     draw.rounded_rectangle(
         [pad_x, btn_y, pad_x + pill_w, btn_y + pill_h],
