@@ -68,40 +68,69 @@ def _convert_cover_to_jpeg(raw_bytes: bytes) -> Optional[bytes]:
 
 
 async def download_cover_bytes(url: str, source: str = "") -> Optional[bytes]:
-    """Downloads a scraped cover URL with Referer headers + curl_cffi fallback."""
+    """Downloads a scraped cover URL with Referer + no-Referer retry and curl_cffi fallback."""
     if not url or not str(url).startswith(("http://", "https://")):
         return None
 
-    headers = dict(_DEFAULT_HEADERS)
+    headers_with_ref = dict(_DEFAULT_HEADERS)
     if source in _SOURCE_REFERERS:
-        headers["Referer"] = _SOURCE_REFERERS[source]
+        headers_with_ref["Referer"] = _SOURCE_REFERERS[source]
+
+    headers_no_ref = dict(_DEFAULT_HEADERS)
+    headers_no_ref.pop("Referer", None)
+
+    header_variants = [headers_with_ref]
+    if headers_with_ref != headers_no_ref:
+        header_variants.append(headers_no_ref)
 
     raw: Optional[bytes] = None
-    try:
-        async with aiohttp.ClientSession(headers=headers) as session:
-            async with session.get(
-                url, headers=headers, timeout=aiohttp.ClientTimeout(total=20)
-            ) as resp:
-                if resp.status == 200:
-                    data = await resp.read()
-                    if 0 < len(data) <= Config.MAX_IMAGE_SIZE:
-                        raw = data
-    except Exception:
-        pass
+    last_status = "none"
+
+    for hdrs in header_variants:
+        try:
+            async with aiohttp.ClientSession(headers=hdrs) as session:
+                async with session.get(
+                    url, headers=hdrs, timeout=aiohttp.ClientTimeout(total=20)
+                ) as resp:
+                    last_status = f"aiohttp:{resp.status}"
+                    if resp.status == 200:
+                        ctype = (resp.headers.get("Content-Type") or "").lower()
+                        data = await resp.read()
+                        if (
+                            0 < len(data) <= Config.MAX_IMAGE_SIZE
+                            and "text/html" not in ctype
+                            and not data[:256].lstrip().lower().startswith((b"<!doctype", b"<html"))
+                        ):
+                            raw = data
+                            break
+        except Exception as e:
+            last_status = f"aiohttp_err:{type(e).__name__}"
 
     if not raw and CurlAsyncSession is not None:
-        try:
-            async with CurlAsyncSession(impersonate="chrome124", timeout=20, headers=headers) as c_session:
-                res = await c_session.get(url, headers=headers, timeout=20)
-                if res.status_code == 200 and 0 < len(res.content) <= Config.MAX_IMAGE_SIZE:
-                    raw = res.content
-        except Exception:
-            pass
+        for hdrs in header_variants:
+            try:
+                async with CurlAsyncSession(impersonate="chrome", timeout=20, headers=hdrs) as c_session:
+                    res = await c_session.get(url, headers=hdrs, timeout=20)
+                    last_status = f"curl:{res.status_code}"
+                    if res.status_code == 200 and 0 < len(res.content) <= Config.MAX_IMAGE_SIZE:
+                        ctype = (res.headers.get("content-type") or "").lower()
+                        if (
+                            "text/html" not in ctype
+                            and not res.content[:256].lstrip().lower().startswith((b"<!doctype", b"<html"))
+                        ):
+                            raw = res.content
+                            break
+            except Exception as e:
+                last_status = f"curl_err:{type(e).__name__}"
 
     if not raw:
+        log.warning(f"download_cover_bytes failed ({last_status}) for {url}")
         return None
 
-    return await asyncio.to_thread(_convert_cover_to_jpeg, raw)
+    converted = await asyncio.to_thread(_convert_cover_to_jpeg, raw)
+    if not converted:
+        log.warning(f"download_cover_bytes JPEG conversion failed for {url}")
+    return converted
 
 
 async def download_cover_file(url: str, source: str = "") -> Optional[BufferedInputFile]:

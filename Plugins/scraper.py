@@ -17,7 +17,7 @@ try:
 except ImportError:
     CurlAsyncSession = None
 
-IMPERSONATE = "chrome124"
+IMPERSONATE = "chrome"
 
 
 # ==========================================
@@ -31,6 +31,57 @@ def strip_wp_thumb_suffix(url: str) -> str:
     if not url:
         return ""
     return _WP_THUMB_RE.sub("", url.strip())
+
+
+def _resolve_url(base_url: str, url: Optional[str]) -> str:
+    """Normalizes relative or protocol-relative URLs and skips blank/data placeholders."""
+    if not url or not isinstance(url, str):
+        return ""
+    cleaned = url.strip()
+    if not cleaned or cleaned.startswith("data:") or "blank.gif" in cleaned.lower():
+        return ""
+    if cleaned.startswith("//"):
+        return "https:" + cleaned
+    if cleaned.startswith("/"):
+        return urljoin(base_url, cleaned)
+    return cleaned if cleaned.startswith(("http://", "https://")) else urljoin(base_url.rstrip("/") + "/", cleaned)
+
+
+def _extract_meta_content(soup: BeautifulSoup, *attrs_list: Dict[str, str]) -> str:
+    """Returns the first non-empty <meta content='...'> matching the given attributes."""
+    for attrs in attrs_list:
+        tag = soup.find("meta", attrs=attrs)
+        if tag:
+            val = html.unescape((tag.get("content") or "").strip())
+            if val:
+                return val
+    return ""
+
+
+def _extract_first_srcset_url(srcset_val: Optional[str]) -> str:
+    """Picks the highest-resolution candidate URL from a srcset/data-srcset string."""
+    if not srcset_val:
+        return ""
+    candidates = [part.strip().split()[0] for part in srcset_val.split(",") if part.strip()]
+    return candidates[-1] if candidates else ""
+
+
+def _looks_like_cf_challenge(raw_html: str) -> bool:
+    """Detects Cloudflare interstitial challenge HTML pages."""
+    if not raw_html:
+        return False
+    low = raw_html[:6000].lower()
+    return (
+        "<title>just a moment" in low
+        or "cf-browser-verification" in low
+        or "checking your browser before accessing" in low
+    )
+
+
+def _clean_text(value: Any) -> str:
+    if not value:
+        return ""
+    return BeautifulSoup(str(value), "html.parser").get_text(" ", strip=True)
 
 
 def chapter_sort_key(ch_num: str) -> float:
@@ -92,13 +143,13 @@ class Hentai20Scraper:
         if not img_tag:
             return ""
         for attr in ("data-lazy-src", "data-src", "data-original", "src"):
-            val = (img_tag.get(attr) or "").strip()
-            if val and not val.startswith("data:image") and "blank.gif" not in val.lower():
-                if val.startswith("//"):
-                    return "https:" + val
-                if val.startswith("/"):
-                    return urljoin(self.BASE_URL, val)
-                return val
+            fixed = _resolve_url(self.BASE_URL, img_tag.get(attr))
+            if fixed:
+                return fixed
+        for attr in ("data-lazy-srcset", "data-srcset", "srcset"):
+            fixed = _resolve_url(self.BASE_URL, _extract_first_srcset_url(img_tag.get(attr)))
+            if fixed:
+                return fixed
         return ""
 
     async def _get_html(self, url: str) -> Optional[str]:
@@ -108,11 +159,15 @@ class Hentai20Scraper:
         try:
             async with self.session.get(url, timeout=self.timeout) as resp:
                 if resp.status == 200:
-                    return await resp.text()
-                if resp.status not in (403, 503):
+                    body = await resp.text()
+                    if not _looks_like_cf_challenge(body):
+                        return body
+                    log.warning(f"Hentai20 CF challenge for {url} — attempting curl_cffi fallback")
+                elif resp.status not in (403, 503):
                     log.warning(f"Hentai20 HTTP {resp.status} for {url}")
                     return None
-                log.warning(f"Hentai20 HTTP {resp.status} for {url} — attempting curl_cffi fallback")
+                else:
+                    log.warning(f"Hentai20 HTTP {resp.status} for {url} — attempting curl_cffi fallback")
         except Exception as e:
             log.warning(f"Hentai20 aiohttp error for {url}: {e}")
 
@@ -120,7 +175,7 @@ class Hentai20Scraper:
             try:
                 async with CurlAsyncSession(impersonate=IMPERSONATE, timeout=25) as c_sess:
                     r = await c_sess.get(url, headers=self.HEADERS)
-                    if r.status_code == 200:
+                    if r.status_code == 200 and not _looks_like_cf_challenge(r.text):
                         return r.text
                     log.error(f"Hentai20 curl_cffi HTTP {r.status_code} for {url}")
             except Exception as e:
@@ -146,9 +201,26 @@ class Hentai20Scraper:
         title_tag = soup.find("h1", class_="entry-title")
         title = title_tag.get_text(strip=True) if title_tag else slug.replace("-", " ").title()
 
-        thumb_div = soup.find("div", class_="thumb")
-        cover_raw = self._extract_img_url(thumb_div.find("img") if thumb_div else None)
-        official_cover = strip_wp_thumb_suffix(cover_raw)
+        cover_raw = ""
+        for sel in (
+            "div.thumb img",
+            ".summary_image img",
+            ".poster img",
+            ".manga-poster img",
+            "img[itemprop='image']",
+        ):
+            cover_raw = self._extract_img_url(soup.select_one(sel))
+            if cover_raw:
+                break
+        if not cover_raw:
+            meta_cover = _extract_meta_content(
+                soup,
+                {"property": "og:image"},
+                {"property": "og:image:secure_url"},
+                {"name": "twitter:image"},
+            )
+            cover_raw = _resolve_url(self.BASE_URL, meta_cover)
+        official_cover = strip_wp_thumb_suffix(cover_raw) or cover_raw
 
         status = "Ongoing"
         manga_type = "Manhwa"
@@ -179,10 +251,26 @@ class Hentai20Scraper:
                     manga_type = val
 
         synopsis = ""
-        desc_div = soup.find("div", itemprop="description") or soup.find("div", class_="entry-content")
-        if desc_div:
-            p_tags = [p.get_text(" ", strip=True) for p in desc_div.find_all("p") if p.get_text(strip=True)]
-            synopsis = " ".join(p_tags) if p_tags else desc_div.get_text(" ", strip=True)
+        for sel in (
+            "div[itemprop='description']",
+            "div.entry-content",
+            "div.summary__content",
+            "div.description-summary",
+            "div.synopsis",
+        ):
+            desc_div = soup.select_one(sel)
+            if desc_div:
+                p_tags = [p.get_text(" ", strip=True) for p in desc_div.find_all("p") if p.get_text(strip=True)]
+                synopsis = " ".join(p_tags) if p_tags else desc_div.get_text(" ", strip=True)
+                if synopsis:
+                    break
+        if not synopsis:
+            synopsis = _extract_meta_content(
+                soup,
+                {"property": "og:description"},
+                {"name": "description"},
+                {"name": "twitter:description"},
+            )
 
         chapters: List[Dict[str, str]] = []
         seen_ids: set[str] = set()
@@ -223,6 +311,7 @@ class Hentai20Scraper:
             "status": status,
             "synopsis": synopsis,
             "official_cover": official_cover,
+            "official_cover_raw": cover_raw,
             "chapters": chapters,
             "chapters_count": str(len(chapters)),
             "latest_chapter": latest_chapter,
@@ -346,6 +435,10 @@ class Hentai18Scraper:
             fixed = self._fix_url(img_tag.get(attr))
             if fixed:
                 return fixed
+        for attr in ("data-lazy-srcset", "data-srcset", "srcset"):
+            fixed = self._fix_url(_extract_first_srcset_url(img_tag.get(attr)))
+            if fixed:
+                return fixed
         return ""
 
     def _extract_chapter_num(self, name: str, url: str = "") -> Optional[str]:
@@ -408,11 +501,52 @@ class Hentai18Scraper:
         h1 = info.find("h1") if info else soup.find("h1")
         title = h1.get_text(strip=True) if h1 else slug.replace("-", " ").title()
 
-        poster_img = soup.select_one(".hx-detail-poster img")
-        official_cover = strip_wp_thumb_suffix(self._extract_img_url(poster_img))
+        cover_raw = ""
+        for sel in (
+            ".hx-detail-poster img",
+            ".poster img",
+            ".summary_image img",
+            ".thumb img",
+            ".manga-cover img",
+            ".cover img",
+            "img[itemprop='image']",
+        ):
+            cover_raw = self._extract_img_url(soup.select_one(sel))
+            if cover_raw:
+                break
+        if not cover_raw:
+            meta_cover = _extract_meta_content(
+                soup,
+                {"property": "og:image"},
+                {"property": "og:image:secure_url"},
+                {"name": "twitter:image"},
+            )
+            cover_raw = self._fix_url(meta_cover)
+        official_cover = strip_wp_thumb_suffix(cover_raw) or cover_raw
 
-        syn_el = soup.select_one("div.hx-synopsis p.hx-synopsis-text") or soup.select_one("div.hx-synopsis")
-        synopsis = syn_el.get_text(" ", strip=True) if syn_el else ""
+        synopsis = ""
+        for sel in (
+            "div.hx-synopsis p.hx-synopsis-text",
+            "div.hx-synopsis",
+            "div.summary__content",
+            "div.description-summary",
+            "div[itemprop='description']",
+            "div.synopsis",
+            "p.description",
+            "div.entry-content",
+        ):
+            syn_el = soup.select_one(sel)
+            if syn_el:
+                synopsis = syn_el.get_text(" ", strip=True)
+                if synopsis:
+                    break
+        if not synopsis:
+            synopsis = _extract_meta_content(
+                soup,
+                {"property": "og:description"},
+                {"name": "description"},
+                {"name": "twitter:description"},
+            )
 
         status = "Ongoing"
         if info and "completed" in info.get_text(" ", strip=True).lower():
@@ -450,6 +584,7 @@ class Hentai18Scraper:
             "status": status,
             "synopsis": synopsis,
             "official_cover": official_cover,
+            "official_cover_raw": cover_raw,
             "chapters": chapters,
             "chapters_count": str(len(chapters)),
             "latest_chapter": latest_chapter,
@@ -596,13 +731,53 @@ class Manhwa18Scraper:
 
         if not raw_html:
             return None
+        if _looks_like_cf_challenge(raw_html):
+            log.warning(f"Manhwa18 Cloudflare challenge page returned for {url}")
+            return None
 
         try:
             soup = BeautifulSoup(raw_html, "html.parser")
+            meta_cover = _extract_meta_content(
+                soup,
+                {"property": "og:image"},
+                {"property": "og:image:secure_url"},
+                {"name": "twitter:image"},
+            )
+            meta_synopsis = _extract_meta_content(
+                soup,
+                {"property": "og:description"},
+                {"name": "description"},
+                {"name": "twitter:description"},
+            )
             app_div = soup.find("div", id="app")
             if not app_div or not app_div.get("data-page"):
+                log.warning(f"Manhwa18 Inertia data-page missing for {url}")
                 return None
-            return json.loads(html.unescape(app_div["data-page"])).get("props", {})
+            props = json.loads(html.unescape(app_div["data-page"])).get("props", {})
+            if isinstance(props, dict):
+                props["_meta_cover"] = meta_cover
+                props["_meta_synopsis"] = meta_synopsis
+                dom_img = soup.select_one(
+                    ".summary_image img, .poster img, .thumb img, .manga-cover img, img[itemprop='image']"
+                )
+                if dom_img:
+                    for attr in ("data-lazy-src", "data-src", "data-original", "src"):
+                        val = self._fix_url(dom_img.get(attr))
+                        if val:
+                            props["_dom_cover"] = val
+                            break
+                for sel in (
+                    "div.summary__content",
+                    "div.description-summary",
+                    "div[itemprop='description']",
+                    "div.synopsis",
+                    "div.entry-content",
+                ):
+                    el = soup.select_one(sel)
+                    if el and el.get_text(" ", strip=True):
+                        props["_dom_synopsis"] = el.get_text(" ", strip=True)
+                        break
+            return props
         except Exception as e:
             log.error(f"Manhwa18 Inertia parse error ({url}): {e}")
             return None
@@ -621,9 +796,24 @@ class Manhwa18Scraper:
             return None
 
         manga = props.get("manga") or {}
-        title = manga.get("name") or slug.replace("-", " ").title()
-        cover_raw = self._fix_url(manga.get("cover_url") or manga.get("thumb_url"))
-        official_cover = strip_wp_thumb_suffix(cover_raw)
+        title = manga.get("name") or manga.get("title") or slug.replace("-", " ").title()
+
+        raw_cover_candidate = (
+            manga.get("cover_url")
+            or manga.get("thumb_url")
+            or manga.get("coverUrl")
+            or manga.get("thumbUrl")
+            or manga.get("cover")
+            or manga.get("poster")
+            or manga.get("thumbnail")
+            or manga.get("image")
+            or manga.get("avatar")
+            or props.get("_dom_cover")
+            or props.get("_meta_cover")
+            or ""
+        )
+        cover_raw = self._fix_url(raw_cover_candidate)
+        official_cover = strip_wp_thumb_suffix(cover_raw) or cover_raw
 
         raw_syn = (
             manga.get("pilot")
@@ -631,13 +821,14 @@ class Manhwa18Scraper:
             or manga.get("synopsis")
             or manga.get("summary")
             or manga.get("content")
+            or manga.get("desc")
+            or manga.get("plot")
+            or manga.get("intro")
+            or props.get("_dom_synopsis")
+            or props.get("_meta_synopsis")
             or ""
         )
-        synopsis = (
-            BeautifulSoup(str(raw_syn), "html.parser").get_text(" ", strip=True)
-            if raw_syn
-            else ""
-        )
+        synopsis = _clean_text(raw_syn)
 
         status_val = manga.get("status")
         if str(status_val) == "1":
@@ -677,6 +868,7 @@ class Manhwa18Scraper:
             "status": status,
             "synopsis": synopsis,
             "official_cover": official_cover,
+            "official_cover_raw": cover_raw,
             "chapters": chapters,
             "chapters_count": str(len(chapters)),
             "latest_chapter": latest_chapter,
@@ -756,6 +948,11 @@ async def scrape_manga_url(url: str) -> Dict[str, Any]:
             data = await scraper.scrape_manga(url)
             if not data:
                 return {"ok": False, "error": f"Failed to fetch manga page from {source}."}
+            if not data.get("official_cover") or not data.get("synopsis"):
+                log.warning(
+                    f"Partial metadata from {source} for {url} | "
+                    f"cover={bool(data.get('official_cover'))} | synopsis={bool(data.get('synopsis'))}"
+                )
             return {"ok": True, **data}
     except Exception as e:
         log.error(f"scrape_manga_url error ({url}): {e}", exc_info=True)
