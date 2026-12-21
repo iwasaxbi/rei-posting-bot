@@ -763,7 +763,8 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
         synopsis=synopsis,
     )
     redir = await db.get_redirect_base_url()
-    markup = kb_read_now(item.get("start_param") or item.get("manga_id") or doc_id, redirect_override=redir)
+    safe_start_param = await _resolve_valid_start_param(item, fallback_id=doc_id)
+    markup = kb_read_now(safe_start_param, redirect_override=redir)
 
     try:
         if photo_payload:
@@ -812,6 +813,102 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
             )
     except Exception as e:
         log.warning(f"Preview send error: {e}")
+
+
+async def _resolve_valid_start_param(item, fallback_id=""):
+    """Finds a valid FileStore start token (m_ / cbatch / batch / get- / Base64) and self-heals post_queue."""
+    import base64
+
+    def _is_valid(val):
+        s = str(val or "").strip().lstrip("/")
+        if not s:
+            return False
+        if s.startswith(("m_", "cbatch", "batch", "get-")):
+            return True
+        try:
+            padded = s + "=" * (-len(s) % 4)
+            decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8", errors="ignore")
+            return decoded.startswith(("cbatch", "batch", "get-"))
+        except Exception:
+            return False
+
+    raw_start = str(item.get("start_param") or "").strip()
+    raw_manga_id = str(item.get("manga_id") or "").strip()
+    raw_batch_id = str(item.get("batch_id") or "").strip()
+
+    resolved = ""
+    for cand in (raw_start, raw_manga_id, raw_batch_id):
+        if _is_valid(cand):
+            resolved = cand
+            break
+
+    if not resolved:
+        manga_link = str(item.get("manga_link") or "").strip().rstrip("/")
+        slug = manga_link.rsplit("/", 1)[-1].strip().lower() if manga_link else ""
+        id_candidates = [c for c in dict.fromkeys([raw_start, raw_manga_id, raw_batch_id, slug]) if c]
+        link_variants = [manga_link, manga_link + "/"] if manga_link else []
+
+        try:
+            or_clauses = []
+            if id_candidates:
+                or_clauses.append({"_id": {"$in": id_candidates}})
+                or_clauses.append({"manga_id": {"$in": id_candidates}})
+            if link_variants:
+                or_clauses.append({"manga_link": {"$in": link_variants}})
+
+            lib_doc = await db.recent_batches.find_one({"$or": or_clauses}) if or_clauses else None
+            if lib_doc:
+                for cand in (lib_doc.get("start_param"), lib_doc.get("manga_id"), lib_doc.get("_id")):
+                    if _is_valid(cand):
+                        resolved = str(cand).strip()
+                        break
+
+            if not resolved and item.get("title"):
+                target_key = db._canonical_key(item.get("title", ""))
+                if len(target_key) >= 6:
+                    async for doc in db.recent_batches.find(
+                        {}, {"_id": 1, "manga_id": 1, "start_param": 1, "title": 1}
+                    ):
+                        if db._canonical_key(doc.get("title", "")) == target_key:
+                            for cand in (doc.get("start_param"), doc.get("manga_id"), doc.get("_id")):
+                                if _is_valid(cand):
+                                    resolved = str(cand).strip()
+                                    break
+                            if resolved:
+                                break
+
+            if not resolved:
+                ong_clauses = []
+                if id_candidates:
+                    ong_clauses.append({"_id": {"$in": id_candidates}})
+                if link_variants:
+                    ong_clauses.append({"manga_link": {"$in": link_variants}})
+                ong_doc = await db.ongoing_tracker.find_one({"$or": ong_clauses}) if ong_clauses else None
+                if ong_doc:
+                    for cand in (ong_doc.get("batch_id"), ong_doc.get("_id")):
+                        if _is_valid(cand):
+                            resolved = str(cand).strip()
+                            break
+        except Exception as e:
+            log.warning(f"start_param DB self-heal lookup failed for {item.get('_id')}: {e}")
+
+    if resolved:
+        if item.get("_id") is not None and resolved != raw_start:
+            try:
+                await db.post_queue.update_one(
+                    {"_id": item["_id"]},
+                    {"$set": {"start_param": resolved}},
+                )
+                item["start_param"] = resolved
+            except Exception as e:
+                log.warning(f"Failed to persist healed start_param for {item.get('_id')}: {e}")
+        return resolved
+
+    log.warning(
+        f"No valid FileStore token found for queue item {item.get('_id')} "
+        f"(start_param={raw_start!r}, manga_id={raw_manga_id!r}, batch_id={raw_batch_id!r})"
+    )
+    return raw_start or raw_manga_id or raw_batch_id or fallback_id
 
 
 class QueueUrlStates(StatesGroup):
@@ -967,6 +1064,7 @@ async def msg_queue_receive_url(message: Message, state: FSMContext, bot: Bot) -
             else BufferedInputFile(cover_bytes, filename="cover_preview.jpg")
         )
 
+        item.update(updates)
         caption = format_main_post_caption(
             title=title,
             manga_type=manga_type,
@@ -975,7 +1073,8 @@ async def msg_queue_receive_url(message: Message, state: FSMContext, bot: Bot) -
             synopsis=synopsis,
         )
         redir = await db.get_redirect_base_url()
-        markup = kb_read_now(item.get("start_param") or item.get("manga_id") or doc_id, redirect_override=redir)
+        safe_start_param = await _resolve_valid_start_param(item, fallback_id=doc_id)
+        markup = kb_read_now(safe_start_param, redirect_override=redir)
 
         sent_msg = await bot.send_photo(
             chat_id=message.chat.id,

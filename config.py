@@ -1,3 +1,4 @@
+import base64
 import logging
 import os
 from typing import List
@@ -59,13 +60,30 @@ class Config:
     )
 
     @classmethod
+    def encode_start_param(cls, start_param: str) -> str:
+        """
+        Ensures FileStore start_param is always in a valid format:
+        - Keeps m_... IDs untouched (3-Pillar Immortality safe)
+        - URL-safe Base64 encodes raw cbatch.../batch.../get-... tokens
+        - Keeps already-encoded tokens untouched
+        """
+        param = str(start_param or "").strip().lstrip("/")
+        if not param:
+            return ""
+        if param.startswith("m_"):
+            return param
+        if param.startswith(("cbatch", "batch", "get-")):
+            return base64.urlsafe_b64encode(param.encode("utf-8")).decode("ascii").rstrip("=")
+        return param
+
+    @classmethod
     def build_read_url(cls, start_param: str, redirect_override: str = "") -> str:
         """
         Future-proof button link builder:
         - Uses DB/ENV REDIRECT_BASE_URL if set -> {REDIRECT_BASE_URL}/{start_param}
         - Otherwise falls back to -> https://t.me/{FILESTORE_BOT_USERNAME}?start={start_param}
         """
-        param = str(start_param or "").strip().lstrip("/")
+        param = cls.encode_start_param(start_param)
         base = (redirect_override or cls.REDIRECT_BASE_URL).strip().rstrip("/")
         if base:
             return f"{base}/{param}"
