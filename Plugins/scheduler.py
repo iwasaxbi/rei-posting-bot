@@ -499,30 +499,35 @@ async def _sync_cbatch2_chapters(manga_id: str) -> None:
             return
 
         existing_ids: List[int] = [int(mid) for mid in (existing_doc.get("message_ids") or [])]
-        seen = set(existing_ids)
-        added = 0
+        sorted_ch_keys = sorted(ch_map.keys(), key=chapter_sort_key)
+        sorted_mids = [int(ch_map[ch_num]) for ch_num in sorted_ch_keys]
 
-        for ch_num in sorted(ch_map.keys(), key=chapter_sort_key):
-            mid = int(ch_map[ch_num])
-            if mid not in seen:
-                existing_ids.append(mid)
-                seen.add(mid)
-                added += 1
+        # Full-set case: manga_chapters starts from Ch 1 (or Ch 0) -> replace cleanly to prevent duplicates
+        if sorted_ch_keys and chapter_sort_key(sorted_ch_keys[0]) <= chapter_sort_key("1"):
+            new_ids = list(dict.fromkeys(sorted_mids))
+        else:
+            # Incremental legacy case: keep existing Ch 1..N and append only new unseen chapters
+            seen = set(existing_ids)
+            new_ids = list(existing_ids)
+            for mid in sorted_mids:
+                if mid not in seen:
+                    new_ids.append(mid)
+                    seen.add(mid)
 
-        if added > 0:
+        if new_ids != existing_ids:
             await db.recent_batches.update_one(
                 {"_id": real_batch_id},
                 {
                     "$set": {
-                        "message_ids": existing_ids,
-                        "file_count": len(existing_ids),
+                        "message_ids": new_ids,
+                        "file_count": len(new_ids),
                         "updated_at": datetime.now(timezone.utc),
                     }
                 },
             )
             log.info(
-                f"Synced {added} chapter(s) into recent_batches[{real_batch_id}] "
-                f"(Total: {len(existing_ids)})."
+                f"Synced clean chapters into recent_batches[{real_batch_id}] "
+                f"(Total: {len(new_ids)})."
             )
     except Exception as e:
         log.warning(f"_sync_cbatch2_chapters failed for {manga_id}: {e}")
@@ -653,8 +658,9 @@ async def _post_chapter_update(
     )
     redir = await db.get_redirect_base_url()
     if str(manga_id).lower().startswith(("cbatch", "batch")):
+        raw_ch_token = f"{manga_id}_ch{latest_ch}"
         start_param = (
-            base64.urlsafe_b64encode(str(manga_id).encode("utf-8"))
+            base64.urlsafe_b64encode(raw_ch_token.encode("utf-8"))
             .decode("ascii")
             .rstrip("=")
         )
