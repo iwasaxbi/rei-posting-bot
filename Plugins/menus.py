@@ -632,62 +632,127 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
     photo_payload = custom_banner or cached_auto_banner
     generated_new_banner = False
 
-    # 1. Fallback to Library / Ongoing saved banner_photo if queue cover is empty
-    if not photo_payload and not official_cover and not official_cover_raw and manga_id:
+    # 1. Fallback to Library / Ongoing for missing manga_link or saved banner_photo
+    if manga_id and (not manga_link or (not photo_payload and not official_cover and not official_cover_raw)):
         try:
             lib_doc = await db.get_library_item(manga_id)
-            saved_banner = str((lib_doc or {}).get("banner_photo") or "").strip()
-            if not saved_banner:
-                ong_doc = await db.ongoing_tracker.find_one({"_id": manga_id})
-                saved_banner = str((ong_doc or {}).get("banner_photo") or "").strip()
-            if saved_banner:
-                if saved_banner.startswith(("http://", "https://")):
-                    official_cover = saved_banner
-                else:
-                    photo_payload = saved_banner
+            ong_doc = await db.ongoing_tracker.find_one({"_id": manga_id})
+            if not manga_link:
+                manga_link = str(
+                    (lib_doc or {}).get("manga_link")
+                    or (ong_doc or {}).get("manga_link")
+                    or ""
+                ).strip()
+                if manga_link and item.get("_id") is not None:
+                    await db.post_queue.update_one(
+                        {"_id": item["_id"]},
+                        {"$set": {"manga_link": manga_link}},
+                    )
+            if not photo_payload and not official_cover and not official_cover_raw:
+                saved_banner = str(
+                    (lib_doc or {}).get("banner_photo")
+                    or (ong_doc or {}).get("banner_photo")
+                    or ""
+                ).strip()
+                if saved_banner:
+                    if saved_banner.startswith(("http://", "https://")):
+                        official_cover = saved_banner
+                    else:
+                        photo_payload = saved_banner
         except Exception as e:
             log.warning(f"Preview fallback DB lookup failed for {manga_id}: {e}")
 
+    did_live_scrape = False
+
+    async def _refresh_from_source(force_cover: bool = False) -> None:
+        nonlocal official_cover, official_cover_raw, synopsis, source, status, manga_type, did_live_scrape
+        if did_live_scrape or not manga_link:
+            return
+        did_live_scrape = True
+        try:
+            res = await scrape_manga_url(manga_link)
+            if res and res.get("ok"):
+                updates = {}
+                scraped_cover = str(res.get("official_cover") or "").strip()
+                scraped_cover_raw = str(res.get("official_cover_raw") or "").strip()
+                scraped_syn = str(res.get("synopsis") or "").strip()
+                scraped_source = str(res.get("source") or "").strip()
+                scraped_status = str(res.get("status") or "").strip()
+                scraped_type = str(res.get("manga_type") or res.get("type") or "").strip()
+
+                if scraped_cover and (force_cover or not official_cover):
+                    official_cover = scraped_cover
+                    updates["official_cover"] = scraped_cover
+                if scraped_cover_raw and (force_cover or not official_cover_raw):
+                    official_cover_raw = scraped_cover_raw
+                    updates["official_cover_raw"] = scraped_cover_raw
+                if scraped_syn and not synopsis:
+                    synopsis = scraped_syn
+                    updates["synopsis"] = scraped_syn
+                if scraped_source and not source:
+                    source = scraped_source
+                    updates["source"] = scraped_source
+                if scraped_status and status == "Ongoing":
+                    status = scraped_status
+                    updates["status"] = scraped_status
+                if scraped_type and manga_type == "Manhwa":
+                    manga_type = scraped_type
+                    updates["manga_type"] = scraped_type
+
+                if updates and item.get("_id") is not None:
+                    await db.post_queue.update_one(
+                        {"_id": item["_id"]},
+                        {"$set": updates},
+                    )
+        except Exception as e:
+            log.warning(f"Preview live scrape fallback failed for {manga_link}: {e}")
+
     # 2. Live scrape fallback if cover or synopsis is missing in MongoDB
     if (not photo_payload and not official_cover and not official_cover_raw) or not synopsis:
-        if manga_link:
+        await _refresh_from_source(force_cover=False)
+
+    # 3. Generate Auto HD Banner from official_cover / official_cover_raw (with stale-URL retry)
+    if not photo_payload:
+        cover_bytes = None
+        if official_cover or official_cover_raw:
             try:
-                res = await scrape_manga_url(manga_link)
-                if res and res.get("ok"):
-                    updates = {}
-                    scraped_cover = str(res.get("official_cover") or "").strip()
-                    scraped_cover_raw = str(res.get("official_cover_raw") or "").strip()
-                    scraped_syn = str(res.get("synopsis") or "").strip()
-                    scraped_source = str(res.get("source") or "").strip()
-                    scraped_status = str(res.get("status") or "").strip()
-                    scraped_type = str(res.get("manga_type") or res.get("type") or "").strip()
+                cover_bytes = await download_cover_bytes(
+                    official_cover or official_cover_raw,
+                    source=source,
+                    fallback_url=official_cover_raw,
+                )
+            except Exception as de:
+                log.warning(f"Preview cover download failed for {title}: {de}")
 
-                    if not official_cover and scraped_cover:
-                        official_cover = scraped_cover
-                        updates["official_cover"] = scraped_cover
-                    if not official_cover_raw and scraped_cover_raw:
-                        official_cover_raw = scraped_cover_raw
-                        updates["official_cover_raw"] = scraped_cover_raw
-                    if not synopsis and scraped_syn:
-                        synopsis = scraped_syn
-                        updates["synopsis"] = scraped_syn
-                    if not source and scraped_source:
-                        source = scraped_source
-                        updates["source"] = scraped_source
-                    if scraped_status and status == "Ongoing":
-                        status = scraped_status
-                        updates["status"] = scraped_status
-                    if scraped_type and manga_type == "Manhwa":
-                        manga_type = scraped_type
-                        updates["manga_type"] = scraped_type
+        # If stored cover URL was stale/404, force a fresh live scrape and retry once
+        if not cover_bytes and not did_live_scrape and manga_link:
+            await _refresh_from_source(force_cover=True)
+            if official_cover or official_cover_raw:
+                try:
+                    cover_bytes = await download_cover_bytes(
+                        official_cover or official_cover_raw,
+                        source=source,
+                        fallback_url=official_cover_raw,
+                    )
+                except Exception as de:
+                    log.warning(f"Preview cover retry failed for {title}: {de}")
 
-                    if updates and item.get("_id") is not None:
-                        await db.post_queue.update_one(
-                            {"_id": item["_id"]},
-                            {"$set": updates},
-                        )
-            except Exception as e:
-                log.warning(f"Preview live scrape fallback failed for {manga_link}: {e}")
+        if cover_bytes:
+            try:
+                banner_bytes = await generate_manhwa_banner(
+                    cover_bytes=cover_bytes,
+                    title=title,
+                    synopsis=synopsis,
+                )
+            except Exception as be:
+                log.warning(f"Preview HD banner generation failed for {title}: {be}")
+                banner_bytes = None
+
+            if banner_bytes:
+                photo_payload = BufferedInputFile(banner_bytes, filename="banner_preview.jpg")
+                generated_new_banner = True
+            else:
+                photo_payload = BufferedInputFile(cover_bytes, filename="cover_preview.jpg")
 
     caption = format_main_post_caption(
         title=title,
@@ -698,33 +763,6 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
     )
     redir = await db.get_redirect_base_url()
     markup = kb_read_now(item.get("start_param") or item.get("manga_id") or doc_id, redirect_override=redir)
-
-    # 3. Generate Auto HD Banner from official_cover / official_cover_raw
-    if not photo_payload and (official_cover or official_cover_raw):
-        try:
-            cover_bytes = await download_cover_bytes(
-                official_cover or official_cover_raw,
-                source=source,
-                fallback_url=official_cover_raw,
-            )
-            if cover_bytes:
-                try:
-                    banner_bytes = await generate_manhwa_banner(
-                        cover_bytes=cover_bytes,
-                        title=title,
-                        synopsis=synopsis,
-                    )
-                except Exception as be:
-                    log.warning(f"Preview HD banner generation failed for {title}: {be}")
-                    banner_bytes = None
-
-                if banner_bytes:
-                    photo_payload = BufferedInputFile(banner_bytes, filename="banner_preview.jpg")
-                    generated_new_banner = True
-                else:
-                    photo_payload = BufferedInputFile(cover_bytes, filename="cover_preview.jpg")
-        except Exception as de:
-            log.warning(f"Preview cover download failed for {title}: {de}")
 
     try:
         if photo_payload:

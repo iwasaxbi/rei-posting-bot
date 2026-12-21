@@ -62,8 +62,24 @@ def _extract_first_srcset_url(srcset_val: Optional[str]) -> str:
     """Picks the highest-resolution candidate URL from a srcset/data-srcset string."""
     if not srcset_val:
         return ""
-    candidates = [part.strip().split()[0] for part in srcset_val.split(",") if part.strip()]
-    return candidates[-1] if candidates else ""
+    best_url = ""
+    best_score = -1.0
+    for part in srcset_val.split(","):
+        tokens = part.strip().split()
+        if not tokens:
+            continue
+        url = tokens[0]
+        score = 0.0
+        if len(tokens) > 1:
+            desc = tokens[1].lower()
+            m = re.match(r"(\d+(?:\.\d+)?)(w|x)$", desc)
+            if m:
+                val = float(m.group(1))
+                score = val if m.group(2) == "w" else val * 1000.0
+        if score >= best_score:
+            best_score = score
+            best_url = url
+    return best_url
 
 
 def _looks_like_cf_challenge(raw_html: str) -> bool:
@@ -142,12 +158,12 @@ class Hentai20Scraper:
     def _extract_img_url(self, img_tag) -> str:
         if not img_tag:
             return ""
-        for attr in ("data-lazy-src", "data-src", "data-original", "src"):
-            fixed = _resolve_url(self.BASE_URL, img_tag.get(attr))
-            if fixed:
-                return fixed
         for attr in ("data-lazy-srcset", "data-srcset", "srcset"):
             fixed = _resolve_url(self.BASE_URL, _extract_first_srcset_url(img_tag.get(attr)))
+            if fixed:
+                return fixed
+        for attr in ("data-lazy-src", "data-src", "data-original", "src"):
+            fixed = _resolve_url(self.BASE_URL, img_tag.get(attr))
             if fixed:
                 return fixed
         return ""
@@ -212,15 +228,21 @@ class Hentai20Scraper:
             cover_raw = self._extract_img_url(soup.select_one(sel))
             if cover_raw:
                 break
-        if not cover_raw:
-            meta_cover = _extract_meta_content(
+
+        meta_cover = _resolve_url(
+            self.BASE_URL,
+            _extract_meta_content(
                 soup,
                 {"property": "og:image"},
                 {"property": "og:image:secure_url"},
                 {"name": "twitter:image"},
-            )
-            cover_raw = _resolve_url(self.BASE_URL, meta_cover)
-        official_cover = strip_wp_thumb_suffix(cover_raw) or cover_raw
+            ),
+        )
+        if meta_cover and not any(k in meta_cover.lower() for k in ("logo", "favicon", "icon")):
+            official_cover = strip_wp_thumb_suffix(meta_cover) or meta_cover
+            cover_raw = cover_raw or meta_cover
+        else:
+            official_cover = strip_wp_thumb_suffix(cover_raw) or cover_raw
 
         status = "Ongoing"
         manga_type = "Manhwa"
@@ -431,12 +453,12 @@ class Hentai18Scraper:
     def _extract_img_url(self, img_tag) -> str:
         if not img_tag:
             return ""
-        for attr in ("data-lazy-src", "data-src", "data-original", "src"):
-            fixed = self._fix_url(img_tag.get(attr))
-            if fixed:
-                return fixed
         for attr in ("data-lazy-srcset", "data-srcset", "srcset"):
             fixed = self._fix_url(_extract_first_srcset_url(img_tag.get(attr)))
+            if fixed:
+                return fixed
+        for attr in ("data-lazy-src", "data-src", "data-original", "src"):
+            fixed = self._fix_url(img_tag.get(attr))
             if fixed:
                 return fixed
         return ""
@@ -514,15 +536,20 @@ class Hentai18Scraper:
             cover_raw = self._extract_img_url(soup.select_one(sel))
             if cover_raw:
                 break
-        if not cover_raw:
-            meta_cover = _extract_meta_content(
+
+        meta_cover = self._fix_url(
+            _extract_meta_content(
                 soup,
                 {"property": "og:image"},
                 {"property": "og:image:secure_url"},
                 {"name": "twitter:image"},
             )
-            cover_raw = self._fix_url(meta_cover)
-        official_cover = strip_wp_thumb_suffix(cover_raw) or cover_raw
+        )
+        if meta_cover and not any(k in meta_cover.lower() for k in ("logo", "favicon", "icon")):
+            official_cover = strip_wp_thumb_suffix(meta_cover) or meta_cover
+            cover_raw = cover_raw or meta_cover
+        else:
+            official_cover = strip_wp_thumb_suffix(cover_raw) or cover_raw
 
         synopsis = ""
         for sel in (

@@ -55,12 +55,12 @@ def _convert_cover_to_jpeg(raw_bytes: bytes) -> Optional[bytes]:
             else:
                 rgb = img.copy()
 
-            if rgb.width > 1280:
-                ratio = 1280 / float(rgb.width)
-                rgb = rgb.resize((1280, max(1, int(rgb.height * ratio))), Image.Resampling.LANCZOS)
+            if rgb.width > 1920:
+                ratio = 1920 / float(rgb.width)
+                rgb = rgb.resize((1920, max(1, int(rgb.height * ratio))), Image.Resampling.LANCZOS)
 
             out = BytesIO()
-            rgb.save(out, format="JPEG", quality=88, optimize=True)
+            rgb.save(out, format="JPEG", quality=96, subsampling=0, optimize=True)
             rgb.close()
             return out.getvalue()
     except Exception:
