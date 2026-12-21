@@ -785,19 +785,225 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
                     {"$set": {"auto_banner_file_id": sent_msg.photo[-1].file_id}},
                 )
         else:
-            warn_note = (
-                "\n\n<blockquote>✕ ᴏꜰꜰɪᴄɪᴀʟ ᴄᴏᴠᴇʀ ᴄᴏᴜʟᴅ ɴᴏᴛ ʙᴇ ꜰᴇᴛᴄʜᴇᴅ — "
-                "sᴇᴛ ᴀ ᴄᴜsᴛᴏᴍ ʙᴀɴɴᴇʀ ʙᴇꜰᴏʀᴇ ᴘᴏsᴛɪɴɢ.</blockquote>"
+            reason_line = (
+                "✕ ɴᴏ sᴏᴜʀᴄᴇ ᴜʀʟ sᴀᴠᴇᴅ — ᴛᴀᴘ ʙᴇʟᴏᴡ ᴛᴏ ᴀᴛᴛᴀᴄʜ ᴛʜᴇ ᴍᴀɴʜᴡᴀ ᴜʀʟ."
+                if not manga_link
+                else "✕ ᴏꜰꜰɪᴄɪᴀʟ ᴄᴏᴠᴇʀ ᴄᴏᴜʟᴅ ɴᴏᴛ ʙᴇ ꜰᴇᴛᴄʜᴇᴅ — ᴀᴛᴛᴀᴄʜ ᴀ ꜰʀᴇsʜ ᴜʀʟ ᴏʀ sᴇᴛ ᴀ ᴄᴜsᴛᴏᴍ ʙᴀɴɴᴇʀ."
             )
+            warn_note = f"\n\n<blockquote>{reason_line}</blockquote>"
+            rows = list(markup.inline_keyboard) if markup and getattr(markup, "inline_keyboard", None) else []
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        text="✦ ATTACH SOURCE URL",
+                        callback_data=f"qurl:{doc_id}",
+                        style="primary",
+                    )
+                ]
+            )
+            fallback_markup = InlineKeyboardMarkup(inline_keyboard=rows)
             await bot.send_message(
                 chat_id=callback.message.chat.id,
                 text=caption + warn_note,
                 parse_mode="HTML",
-                reply_markup=markup,
+                reply_markup=fallback_markup,
                 disable_web_page_preview=True,
             )
     except Exception as e:
         log.warning(f"Preview send error: {e}")
+
+
+class QueueUrlStates(StatesGroup):
+    waiting_url = State()
+
+
+@router.callback_query(F.data.startswith("qurl:"))
+async def cb_queue_attach_url(callback: CallbackQuery, state: FSMContext) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer("Authorized admins only.", show_alert=True)
+        return
+
+    doc_id = callback.data.split(":", 1)[1].strip()
+    item = await db.get_queue_item(doc_id)
+    if not item:
+        await callback.answer("Queue item not found.", show_alert=True)
+        return
+
+    await callback.answer()
+    await state.set_state(QueueUrlStates.waiting_url)
+    await state.update_data(
+        qurl_doc_id=doc_id,
+        qurl_manga_id=str(item.get("manga_id") or item.get("batch_id") or "").strip(),
+    )
+
+    title = item.get("title") or "Untitled"
+    cancel_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="✕ CANCEL",
+                    callback_data="qurl_cancel",
+                    style="danger",
+                )
+            ]
+        ]
+    )
+    await callback.message.answer(
+        f"<b>✦ ᴀᴛᴛᴀᴄʜ sᴏᴜʀᴄᴇ ᴜʀʟ</b>\n"
+        f"<blockquote>▸ Title: {title}\n"
+        f"▸ Send the Manhwa page URL (Hentai20 / Hentai18 / Manhwa18).\n"
+        f"▸ The bot will scrape metadata, generate the HD Banner, and cache it permanently.</blockquote>",
+        parse_mode="HTML",
+        reply_markup=cancel_kb,
+    )
+
+
+@router.callback_query(F.data == "qurl_cancel")
+async def cb_queue_url_cancel(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.clear()
+    await callback.answer("Cancelled.")
+    try:
+        await callback.message.edit_text(
+            "<b>✕ ᴀᴄᴛɪᴏɴ ᴄᴀɴᴄᴇʟʟᴇᴅ</b>\n<blockquote>▸ Source URL attachment was cancelled.</blockquote>",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+
+
+@router.message(QueueUrlStates.waiting_url)
+async def msg_queue_receive_url(message: Message, state: FSMContext, bot: Bot) -> None:
+    if not db.is_admin(message.from_user.id):
+        await state.clear()
+        return
+
+    url = (message.text or "").strip()
+    if not url.startswith(("http://", "https://")):
+        await message.answer(
+            "<b>✕ ɪɴᴠᴀʟɪᴅ ᴜʀʟ</b>\n<blockquote>▸ Please send a valid URL starting with https:// or tap Cancel.</blockquote>",
+            parse_mode="HTML",
+        )
+        return
+
+    data = await state.get_data()
+    doc_id = data.get("qurl_doc_id") or ""
+    manga_id = data.get("qurl_manga_id") or ""
+    await state.clear()
+
+    item = await db.get_queue_item(doc_id)
+    if not item:
+        await message.answer(
+            "<b>✕ ɪᴛᴇᴍ ɴᴏᴛ ꜰᴏᴜɴᴅ</b>\n<blockquote>▸ This queue item no longer exists.</blockquote>",
+            parse_mode="HTML",
+        )
+        return
+
+    status_msg = await message.answer(
+        "<b>↻ ꜰᴇᴛᴄʜɪɴɢ ᴍᴇᴛᴀᴅᴀᴛᴀ & ɢᴇɴᴇʀᴀᴛɪɴɢ ʜᴅ ʙᴀɴɴᴇʀ...</b>",
+        parse_mode="HTML",
+    )
+
+    try:
+        res = await scrape_manga_url(url)
+        if not res or not res.get("ok"):
+            err = str((res or {}).get("error") or "Scrape failed.")
+            await status_msg.edit_text(
+                f"<b>✕ sᴄʀᴀᴘᴇ ꜰᴀɪʟᴇᴅ</b>\n<blockquote>▸ {err}</blockquote>",
+                parse_mode="HTML",
+            )
+            return
+
+        official_cover = str(res.get("official_cover") or "").strip()
+        official_cover_raw = str(res.get("official_cover_raw") or "").strip()
+        synopsis = str(res.get("synopsis") or "").strip()
+        source = str(res.get("source") or "").strip()
+        status = str(res.get("status") or item.get("status") or "Ongoing").strip()
+        manga_type = str(res.get("manga_type") or res.get("type") or item.get("manga_type") or "Manhwa").strip()
+        title = item.get("title") or res.get("title") or "Untitled"
+        chapters = str(item.get("chapters_count") or res.get("chapters_count") or "0")
+
+        updates = {
+            "manga_link": url.rstrip("/"),
+            "source": source,
+            "official_cover": official_cover,
+            "official_cover_raw": official_cover_raw,
+            "synopsis": synopsis,
+            "status": status,
+            "manga_type": manga_type,
+        }
+        if item.get("_id") is not None:
+            await db.post_queue.update_one({"_id": item["_id"]}, {"$set": updates})
+        if manga_id:
+            await db.recent_batches.update_one(
+                {"_id": manga_id},
+                {"$set": {"manga_link": url.rstrip("/"), "source": source}},
+            )
+            await db.ongoing_tracker.update_one(
+                {"_id": manga_id},
+                {"$set": {"manga_link": url.rstrip("/"), "source": source}},
+            )
+
+        cover_bytes = await download_cover_bytes(
+            official_cover or official_cover_raw,
+            source=source,
+            fallback_url=official_cover_raw,
+        )
+        if not cover_bytes:
+            await status_msg.edit_text(
+                "<b>✕ ᴄᴏᴠᴇʀ ᴅᴏᴡɴʟᴏᴀᴅ ꜰᴀɪʟᴇᴅ</b>\n<blockquote>▸ Source URL was saved, but the cover image could not be downloaded.</blockquote>",
+                parse_mode="HTML",
+            )
+            return
+
+        banner_bytes = await generate_manhwa_banner(
+            cover_bytes=cover_bytes,
+            title=title,
+            synopsis=synopsis,
+        )
+        photo_payload = (
+            BufferedInputFile(banner_bytes, filename="banner_preview.jpg")
+            if banner_bytes
+            else BufferedInputFile(cover_bytes, filename="cover_preview.jpg")
+        )
+
+        caption = format_main_post_caption(
+            title=title,
+            manga_type=manga_type,
+            chapters=chapters,
+            status=status,
+            synopsis=synopsis,
+        )
+        redir = await db.get_redirect_base_url()
+        markup = kb_read_now(item.get("start_param") or item.get("manga_id") or doc_id, redirect_override=redir)
+
+        sent_msg = await bot.send_photo(
+            chat_id=message.chat.id,
+            photo=photo_payload,
+            caption=caption,
+            parse_mode="HTML",
+            reply_markup=markup,
+        )
+        if (
+            banner_bytes
+            and sent_msg
+            and getattr(sent_msg, "photo", None)
+            and item.get("_id") is not None
+        ):
+            await db.post_queue.update_one(
+                {"_id": item["_id"]},
+                {"$set": {"auto_banner_file_id": sent_msg.photo[-1].file_id}},
+            )
+
+        try:
+            await status_msg.delete()
+        except Exception:
+            pass
+    except Exception as e:
+        log.warning(f"msg_queue_receive_url failed for {url}: {e}")
+        await status_msg.edit_text(
+            "<b>✕ ᴘʀᴏᴄᴇssɪɴɢ ꜰᴀɪʟᴇᴅ</b>\n<blockquote>▸ Could not generate the banner right now. Please try again.</blockquote>",
+            parse_mode="HTML",
+        )
 
 
 @router.callback_query(F.data.startswith("qpost:"))
