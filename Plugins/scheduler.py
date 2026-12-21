@@ -481,6 +481,53 @@ async def _ist_scheduler_loop(bot: Bot) -> None:
 # ============================================================
 # ◆ ENGINE 2: ONGOING MANHWA AUTO-UPDATER
 # ============================================================
+async def _sync_cbatch2_chapters(manga_id: str) -> None:
+    """
+    Syncs dumped chapter message_ids from manga_chapters into the real
+    recent_batches document (without the 'cbatch2-' prefix) read by AxbiFlixBot.
+    Also self-heals already-dumped chapters on the next check without re-downloading.
+    """
+    if not str(manga_id).startswith("cbatch2-"):
+        return
+    real_batch_id = str(manga_id).split("cbatch2-", 1)[1]
+    if not real_batch_id:
+        return
+    try:
+        existing_doc = await db.recent_batches.find_one({"_id": real_batch_id})
+        ch_map = await db.get_manga_chapter_map(manga_id)
+        if not existing_doc or not ch_map:
+            return
+
+        existing_ids: List[int] = [int(mid) for mid in (existing_doc.get("message_ids") or [])]
+        seen = set(existing_ids)
+        added = 0
+
+        for ch_num in sorted(ch_map.keys(), key=chapter_sort_key):
+            mid = int(ch_map[ch_num])
+            if mid not in seen:
+                existing_ids.append(mid)
+                seen.add(mid)
+                added += 1
+
+        if added > 0:
+            await db.recent_batches.update_one(
+                {"_id": real_batch_id},
+                {
+                    "$set": {
+                        "message_ids": existing_ids,
+                        "file_count": len(existing_ids),
+                        "updated_at": datetime.now(timezone.utc),
+                    }
+                },
+            )
+            log.info(
+                f"Synced {added} chapter(s) into recent_batches[{real_batch_id}] "
+                f"(Total: {len(existing_ids)})."
+            )
+    except Exception as e:
+        log.warning(f"_sync_cbatch2_chapters failed for {manga_id}: {e}")
+
+
 async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
     """Checks one tracked Ongoing Manhwa for new chapters, dumps them, and posts to Updates Channel."""
     async with _ongoing_lock:
@@ -532,6 +579,8 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
                         chapters_subset=new_chapters,
                     )
 
+                await _sync_cbatch2_chapters(manga_id)
+
                 banner_photo = doc.get("banner_photo") or res.get("official_cover") or ""
                 if newly_uploaded:
                     newly_uploaded.sort(key=chapter_sort_key)
@@ -552,6 +601,8 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
                         f"<blockquote>▸ Title: {html.escape(res['title'])}\n"
                         f"▸ New Chapters: <code>{len(newly_uploaded)}</code> (Latest: Ch {html.escape(str(latest_ch))})</blockquote>",
                     )
+            else:
+                await _sync_cbatch2_chapters(manga_id)
 
             # Update tracker status (auto-stops if Completed)
             latest_overall = res.get("latest_chapter") or doc.get("last_chapter", "0")
