@@ -67,16 +67,26 @@ def _convert_cover_to_jpeg(raw_bytes: bytes) -> Optional[bytes]:
         return None
 
 
-async def download_cover_bytes(url: str, source: str = "") -> Optional[bytes]:
-    """Downloads a scraped cover URL with Referer + no-Referer retry and curl_cffi fallback."""
-    if not url or not str(url).startswith(("http://", "https://")):
+async def download_cover_bytes(
+    url: str,
+    source: str = "",
+    fallback_url: str = "",
+) -> Optional[bytes]:
+    """Downloads a scraped cover URL (with fallback_url + Referer/no-Referer + curl_cffi retries)."""
+    candidate_urls = [
+        str(u).strip()
+        for u in dict.fromkeys([url, fallback_url])
+        if u and str(u).strip().startswith(("http://", "https://"))
+    ]
+    if not candidate_urls:
         return None
 
     headers_with_ref = dict(_DEFAULT_HEADERS)
+    headers_with_ref["Accept"] = "image/webp,image/apng,image/*,*/*;q=0.8"
     if source in _SOURCE_REFERERS:
         headers_with_ref["Referer"] = _SOURCE_REFERERS[source]
 
-    headers_no_ref = dict(_DEFAULT_HEADERS)
+    headers_no_ref = dict(headers_with_ref)
     headers_no_ref.pop("Referer", None)
 
     header_variants = [headers_with_ref]
@@ -85,51 +95,60 @@ async def download_cover_bytes(url: str, source: str = "") -> Optional[bytes]:
 
     raw: Optional[bytes] = None
     last_status = "none"
+    used_url = candidate_urls[0]
 
-    for hdrs in header_variants:
-        try:
-            async with aiohttp.ClientSession(headers=hdrs) as session:
-                async with session.get(
-                    url, headers=hdrs, timeout=aiohttp.ClientTimeout(total=20)
-                ) as resp:
-                    last_status = f"aiohttp:{resp.status}"
-                    if resp.status == 200:
-                        ctype = (resp.headers.get("Content-Type") or "").lower()
-                        data = await resp.read()
-                        if (
-                            0 < len(data) <= Config.MAX_IMAGE_SIZE
-                            and "text/html" not in ctype
-                            and not data[:256].lstrip().lower().startswith((b"<!doctype", b"<html"))
-                        ):
-                            raw = data
-                            break
-        except Exception as e:
-            last_status = f"aiohttp_err:{type(e).__name__}"
-
-    if not raw and CurlAsyncSession is not None:
+    for target_url in candidate_urls:
+        used_url = target_url
         for hdrs in header_variants:
             try:
-                async with CurlAsyncSession(impersonate="chrome", timeout=20, headers=hdrs) as c_session:
-                    res = await c_session.get(url, headers=hdrs, timeout=20)
-                    last_status = f"curl:{res.status_code}"
-                    if res.status_code == 200 and 0 < len(res.content) <= Config.MAX_IMAGE_SIZE:
-                        ctype = (res.headers.get("content-type") or "").lower()
-                        if (
-                            "text/html" not in ctype
-                            and not res.content[:256].lstrip().lower().startswith((b"<!doctype", b"<html"))
-                        ):
-                            raw = res.content
-                            break
+                async with aiohttp.ClientSession(headers=hdrs) as session:
+                    async with session.get(
+                        target_url, headers=hdrs, timeout=aiohttp.ClientTimeout(total=20)
+                    ) as resp:
+                        last_status = f"aiohttp:{resp.status}"
+                        if resp.status == 200:
+                            ctype = (resp.headers.get("Content-Type") or "").lower()
+                            data = await resp.read()
+                            if (
+                                0 < len(data) <= Config.MAX_IMAGE_SIZE
+                                and "text/html" not in ctype
+                                and not data[:256].lstrip().lower().startswith((b"<!doctype", b"<html"))
+                            ):
+                                raw = data
+                                break
             except Exception as e:
-                last_status = f"curl_err:{type(e).__name__}"
+                last_status = f"aiohttp_err:{type(e).__name__}"
+
+        if raw:
+            break
+
+        if CurlAsyncSession is not None:
+            for hdrs in header_variants:
+                try:
+                    async with CurlAsyncSession(impersonate="chrome", timeout=20, headers=hdrs) as c_session:
+                        res = await c_session.get(target_url, headers=hdrs, timeout=20)
+                        last_status = f"curl:{res.status_code}"
+                        if res.status_code == 200 and 0 < len(res.content) <= Config.MAX_IMAGE_SIZE:
+                            ctype = (res.headers.get("content-type") or "").lower()
+                            if (
+                                "text/html" not in ctype
+                                and not res.content[:256].lstrip().lower().startswith((b"<!doctype", b"<html"))
+                            ):
+                                raw = res.content
+                                break
+                except Exception as e:
+                    last_status = f"curl_err:{type(e).__name__}"
+
+        if raw:
+            break
 
     if not raw:
-        log.warning(f"download_cover_bytes failed ({last_status}) for {url}")
+        log.warning(f"download_cover_bytes failed ({last_status}) for {used_url}")
         return None
 
     converted = await asyncio.to_thread(_convert_cover_to_jpeg, raw)
     if not converted:
-        log.warning(f"download_cover_bytes JPEG conversion failed for {url}")
+        log.warning(f"download_cover_bytes JPEG conversion failed for {used_url}")
     return converted
 
 
@@ -193,13 +212,19 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
     redir = await db.get_redirect_base_url()
     markup = kb_read_now(start_param, redirect_override=redir)
     custom_banner = item.get("custom_banner_file_id") or ""
+    cached_auto_banner = item.get("auto_banner_file_id") or ""
     official_cover = item.get("official_cover") or ""
+    official_cover_raw = item.get("official_cover_raw") or ""
     source = item.get("source") or ""
 
-    # Custom Banner override, else Auto-Generate HD Split-Card Banner
-    photo_payload: Any = custom_banner
-    if not photo_payload and official_cover:
-        cover_bytes = await download_cover_bytes(official_cover, source=source)
+    # Priority: Custom Banner -> Cached Auto HD Banner (0ms) -> Live Generate
+    photo_payload: Any = custom_banner or cached_auto_banner
+    if not photo_payload and (official_cover or official_cover_raw):
+        cover_bytes = await download_cover_bytes(
+            official_cover or official_cover_raw,
+            source=source,
+            fallback_url=official_cover_raw,
+        )
         if cover_bytes:
             banner_bytes = await generate_manhwa_banner(
                 cover_bytes=cover_bytes,
@@ -371,6 +396,7 @@ async def _pdf_dumper_loop(bot: Bot) -> None:
                             "status": res["status"],
                             "synopsis": res["synopsis"],
                             "official_cover": res["official_cover"],
+                            "official_cover_raw": res.get("official_cover_raw", ""),
                             "batch_id": manga_id,
                             "start_param": manga_id,
                             "ready_to_post": True,

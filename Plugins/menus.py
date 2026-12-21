@@ -621,15 +621,19 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
     status = item.get("status") or "Ongoing"
     synopsis = (item.get("synopsis") or "").strip()
     custom_banner = (item.get("custom_banner_file_id") or "").strip()
+    cached_auto_banner = (item.get("auto_banner_file_id") or "").strip()
     official_cover = (item.get("official_cover") or "").strip()
+    official_cover_raw = (item.get("official_cover_raw") or "").strip()
     source = (item.get("source") or "").strip()
     manga_link = (item.get("manga_link") or "").strip()
     manga_id = str(item.get("manga_id") or item.get("batch_id") or "").strip()
 
-    photo_payload = custom_banner
+    # Priority: Custom Banner -> Cached Auto HD Banner (0ms)
+    photo_payload = custom_banner or cached_auto_banner
+    generated_new_banner = False
 
     # 1. Fallback to Library / Ongoing saved banner_photo if queue cover is empty
-    if not photo_payload and not official_cover and manga_id:
+    if not photo_payload and not official_cover and not official_cover_raw and manga_id:
         try:
             lib_doc = await db.get_library_item(manga_id)
             saved_banner = str((lib_doc or {}).get("banner_photo") or "").strip()
@@ -645,21 +649,25 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
             log.warning(f"Preview fallback DB lookup failed for {manga_id}: {e}")
 
     # 2. Live scrape fallback if cover or synopsis is missing in MongoDB
-    if (not photo_payload and not official_cover) or not synopsis:
+    if (not photo_payload and not official_cover and not official_cover_raw) or not synopsis:
         if manga_link:
             try:
                 res = await scrape_manga_url(manga_link)
                 if res and res.get("ok"):
                     updates = {}
                     scraped_cover = str(res.get("official_cover") or "").strip()
+                    scraped_cover_raw = str(res.get("official_cover_raw") or "").strip()
                     scraped_syn = str(res.get("synopsis") or "").strip()
                     scraped_source = str(res.get("source") or "").strip()
                     scraped_status = str(res.get("status") or "").strip()
-                    scraped_type = str(res.get("manga_type") or "").strip()
+                    scraped_type = str(res.get("manga_type") or res.get("type") or "").strip()
 
                     if not official_cover and scraped_cover:
                         official_cover = scraped_cover
                         updates["official_cover"] = scraped_cover
+                    if not official_cover_raw and scraped_cover_raw:
+                        official_cover_raw = scraped_cover_raw
+                        updates["official_cover_raw"] = scraped_cover_raw
                     if not synopsis and scraped_syn:
                         synopsis = scraped_syn
                         updates["synopsis"] = scraped_syn
@@ -691,10 +699,14 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
     redir = await db.get_redirect_base_url()
     markup = kb_read_now(item.get("start_param") or item.get("manga_id") or doc_id, redirect_override=redir)
 
-    # 3. Generate Auto HD Banner from official_cover
-    if not photo_payload and official_cover:
+    # 3. Generate Auto HD Banner from official_cover / official_cover_raw
+    if not photo_payload and (official_cover or official_cover_raw):
         try:
-            cover_bytes = await download_cover_bytes(official_cover, source=source)
+            cover_bytes = await download_cover_bytes(
+                official_cover or official_cover_raw,
+                source=source,
+                fallback_url=official_cover_raw,
+            )
             if cover_bytes:
                 try:
                     banner_bytes = await generate_manhwa_banner(
@@ -708,6 +720,7 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
 
                 if banner_bytes:
                     photo_payload = BufferedInputFile(banner_bytes, filename="banner_preview.jpg")
+                    generated_new_banner = True
                 else:
                     photo_payload = BufferedInputFile(cover_bytes, filename="cover_preview.jpg")
         except Exception as de:
@@ -715,13 +728,24 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
 
     try:
         if photo_payload:
-            await bot.send_photo(
+            sent_msg = await bot.send_photo(
                 chat_id=callback.message.chat.id,
                 photo=photo_payload,
                 caption=caption,
                 parse_mode="HTML",
                 reply_markup=markup,
             )
+            # Cache permanent Telegram file_id for 0ms future Previews & Auto-Posts
+            if (
+                generated_new_banner
+                and sent_msg
+                and getattr(sent_msg, "photo", None)
+                and item.get("_id") is not None
+            ):
+                await db.post_queue.update_one(
+                    {"_id": item["_id"]},
+                    {"$set": {"auto_banner_file_id": sent_msg.photo[-1].file_id}},
+                )
         else:
             warn_note = (
                 "\n\n<blockquote>✕ ᴏꜰꜰɪᴄɪᴀʟ ᴄᴏᴠᴇʀ ᴄᴏᴜʟᴅ ɴᴏᴛ ʙᴇ ꜰᴇᴛᴄʜᴇᴅ — "
@@ -1480,10 +1504,16 @@ async def cmd_banner_preview(message: Message, bot: Bot) -> None:
             return
 
         cover_url = res.get("official_cover") or ""
-        cover_bytes = await download_cover_bytes(cover_url, source=res.get("source", ""))
+        cover_raw_url = res.get("official_cover_raw") or ""
+        cover_bytes = await download_cover_bytes(
+            cover_url or cover_raw_url,
+            source=res.get("source", ""),
+            fallback_url=cover_raw_url,
+        )
         if not cover_bytes:
+            reason = "No cover URL found on page." if not (cover_url or cover_raw_url) else "Cover URL blocked or unreachable."
             await status_msg.edit_text(
-                "<b>✕ ᴄᴏᴠᴇʀ ᴅᴏᴡɴʟᴏᴀᴅ ғᴀɪʟᴇᴅ</b>\n<blockquote>▸ Official cover could not be fetched from source.</blockquote>",
+                f"<b>✕ ᴄᴏᴠᴇʀ ᴅᴏᴡɴʟᴏᴀᴅ ғᴀɪʟᴇᴅ</b>\n<blockquote>▸ {reason}</blockquote>",
                 parse_mode="HTML",
             )
             return
