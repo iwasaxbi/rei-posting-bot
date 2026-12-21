@@ -614,32 +614,104 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
         return
 
     await callback.answer("Generating HD preview...")
+
+    title = item.get("title") or "Untitled"
+    manga_type = item.get("manga_type") or "Manhwa"
+    chapters = str(item.get("chapters_count") or "0")
+    status = item.get("status") or "Ongoing"
+    synopsis = (item.get("synopsis") or "").strip()
+    custom_banner = (item.get("custom_banner_file_id") or "").strip()
+    official_cover = (item.get("official_cover") or "").strip()
+    source = (item.get("source") or "").strip()
+    manga_link = (item.get("manga_link") or "").strip()
+    manga_id = str(item.get("manga_id") or item.get("batch_id") or "").strip()
+
+    photo_payload = custom_banner
+
+    # 1. Fallback to Library / Ongoing saved banner_photo if queue cover is empty
+    if not photo_payload and not official_cover and manga_id:
+        try:
+            lib_doc = await db.get_library_item(manga_id)
+            saved_banner = str((lib_doc or {}).get("banner_photo") or "").strip()
+            if not saved_banner:
+                ong_doc = await db.ongoing_tracker.find_one({"_id": manga_id})
+                saved_banner = str((ong_doc or {}).get("banner_photo") or "").strip()
+            if saved_banner:
+                if saved_banner.startswith(("http://", "https://")):
+                    official_cover = saved_banner
+                else:
+                    photo_payload = saved_banner
+        except Exception as e:
+            log.warning(f"Preview fallback DB lookup failed for {manga_id}: {e}")
+
+    # 2. Live scrape fallback if cover or synopsis is missing in MongoDB
+    if (not photo_payload and not official_cover) or not synopsis:
+        if manga_link:
+            try:
+                res = await scrape_manga_url(manga_link)
+                if res and res.get("ok"):
+                    updates = {}
+                    scraped_cover = str(res.get("official_cover") or "").strip()
+                    scraped_syn = str(res.get("synopsis") or "").strip()
+                    scraped_source = str(res.get("source") or "").strip()
+                    scraped_status = str(res.get("status") or "").strip()
+                    scraped_type = str(res.get("manga_type") or "").strip()
+
+                    if not official_cover and scraped_cover:
+                        official_cover = scraped_cover
+                        updates["official_cover"] = scraped_cover
+                    if not synopsis and scraped_syn:
+                        synopsis = scraped_syn
+                        updates["synopsis"] = scraped_syn
+                    if not source and scraped_source:
+                        source = scraped_source
+                        updates["source"] = scraped_source
+                    if scraped_status and status == "Ongoing":
+                        status = scraped_status
+                        updates["status"] = scraped_status
+                    if scraped_type and manga_type == "Manhwa":
+                        manga_type = scraped_type
+                        updates["manga_type"] = scraped_type
+
+                    if updates and item.get("_id") is not None:
+                        await db.post_queue.update_one(
+                            {"_id": item["_id"]},
+                            {"$set": updates},
+                        )
+            except Exception as e:
+                log.warning(f"Preview live scrape fallback failed for {manga_link}: {e}")
+
     caption = format_main_post_caption(
-        title=item.get("title") or "Untitled",
-        manga_type=item.get("manga_type") or "Manhwa",
-        chapters=str(item.get("chapters_count") or "0"),
-        status=item.get("status") or "Ongoing",
-        synopsis=item.get("synopsis") or "",
+        title=title,
+        manga_type=manga_type,
+        chapters=chapters,
+        status=status,
+        synopsis=synopsis,
     )
     redir = await db.get_redirect_base_url()
     markup = kb_read_now(item.get("start_param") or item.get("manga_id") or doc_id, redirect_override=redir)
-    custom_banner = item.get("custom_banner_file_id") or ""
-    official_cover = item.get("official_cover") or ""
-    source = item.get("source") or ""
 
-    photo_payload = custom_banner
+    # 3. Generate Auto HD Banner from official_cover
     if not photo_payload and official_cover:
-        cover_bytes = await download_cover_bytes(official_cover, source=source)
-        if cover_bytes:
-            banner_bytes = await generate_manhwa_banner(
-                cover_bytes=cover_bytes,
-                title=item.get("title") or "Untitled",
-                synopsis=item.get("synopsis") or "",
-            )
-            if banner_bytes:
-                photo_payload = BufferedInputFile(banner_bytes, filename="banner_preview.jpg")
-            else:
-                photo_payload = BufferedInputFile(cover_bytes, filename="cover_preview.jpg")
+        try:
+            cover_bytes = await download_cover_bytes(official_cover, source=source)
+            if cover_bytes:
+                try:
+                    banner_bytes = await generate_manhwa_banner(
+                        cover_bytes=cover_bytes,
+                        title=title,
+                        synopsis=synopsis,
+                    )
+                except Exception as be:
+                    log.warning(f"Preview HD banner generation failed for {title}: {be}")
+                    banner_bytes = None
+
+                if banner_bytes:
+                    photo_payload = BufferedInputFile(banner_bytes, filename="banner_preview.jpg")
+                else:
+                    photo_payload = BufferedInputFile(cover_bytes, filename="cover_preview.jpg")
+        except Exception as de:
+            log.warning(f"Preview cover download failed for {title}: {de}")
 
     try:
         if photo_payload:
@@ -652,9 +724,8 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
             )
         else:
             warn_note = (
-                "\n\n<i>✕ Official cover could not be fetched — set a Custom Banner before posting.</i>"
-                if official_cover
-                else ""
+                "\n\n<blockquote>✕ ᴏꜰꜰɪᴄɪᴀʟ ᴄᴏᴠᴇʀ ᴄᴏᴜʟᴅ ɴᴏᴛ ʙᴇ ꜰᴇᴛᴄʜᴇᴅ — "
+                "sᴇᴛ ᴀ ᴄᴜsᴛᴏᴍ ʙᴀɴɴᴇʀ ʙᴇꜰᴏʀᴇ ᴘᴏsᴛɪɴɢ.</blockquote>"
             )
             await bot.send_message(
                 chat_id=callback.message.chat.id,

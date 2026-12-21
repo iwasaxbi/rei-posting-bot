@@ -6,7 +6,10 @@ from typing import Optional
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from config import LOGGER
 from Plugins.censor import censor_caption_fields
+
+log = LOGGER(__name__)
 
 # Full HD 16:9 Canvas
 _W, _H = 1920, 1080
@@ -88,30 +91,6 @@ def _draw_bottom_gradient(canvas: Image.Image, width: int, height: int) -> None:
         alpha = int(215 * ((y / float(grad_h)) ** 1.45))
         draw.line([(0, y), (width, y)], fill=(14, 16, 22, alpha))
     canvas.paste(overlay, (0, height - grad_h), overlay)
-
-
-def _draw_right_soft_gradient(canvas: Image.Image, start_x: int, total_w: int, height: int) -> None:
-    """Applies a subtle light-grey bottom fade on the right panel to match the reference."""
-    right_w = total_w - start_x
-    grad_h = int(height * 0.36)
-    overlay = Image.new("RGBA", (right_w, grad_h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    for y in range(grad_h):
-        alpha = int(52 * ((y / float(grad_h)) ** 1.2))
-        draw.line([(0, y), (right_w, y)], fill=(130, 134, 142, alpha))
-    canvas.paste(overlay, (start_x, height - grad_h), overlay)
-
-
-def _draw_right_soft_gradient(canvas: Image.Image, start_x: int, total_w: int, height: int) -> None:
-    """Applies a subtle light-grey bottom fade on the right panel to match the reference."""
-    right_w = total_w - start_x
-    grad_h = int(height * 0.36)
-    overlay = Image.new("RGBA", (right_w, grad_h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    for y in range(grad_h):
-        alpha = int(52 * ((y / float(grad_h)) ** 1.2))
-        draw.line([(0, y), (right_w, y)], fill=(130, 134, 142, alpha))
-    canvas.paste(overlay, (start_x, height - grad_h), overlay)
 
 
 def _draw_right_soft_gradient(canvas: Image.Image, start_x: int, total_w: int, height: int) -> None:
@@ -307,4 +286,8 @@ async def generate_manhwa_banner(
     """Async wrapper that generates a 1920x1080 HD split-card banner off the event loop."""
     if not cover_bytes:
         return None
-    return await asyncio.to_thread(_build_banner_sync, cover_bytes, title, synopsis)
+    try:
+        return await asyncio.to_thread(_build_banner_sync, cover_bytes, title, synopsis)
+    except Exception as e:
+        log.warning(f"generate_manhwa_banner failed for '{title}': {e}")
+        return None
