@@ -1823,18 +1823,24 @@ async def cmd_banner_preview(message: Message, bot: Bot) -> None:
         await message.answer(Config.MESSAGES["PRIVATE_LOCK"])
         return
 
-    urls = _URL_RE.findall(message.text or "")
+    raw_text = message.text or ""
+    urls = _URL_RE.findall(raw_text)
     if not urls or not detect_source(urls[0]):
         await message.answer(
-            "<b>Usage:</b> <code>/banner &lt;manhwa_url&gt;</code>\n"
+            "<b>Usage:</b>\n"
+            "<code>/banner &lt;manhwa_url&gt;</code> — Classic Split\n"
+            "<code>/banner polaroid &lt;manhwa_url&gt;</code> — Polaroid 3-Card\n"
             "<i>Supported: hentai20, hentai18, manhwa18.</i>",
             parse_mode="HTML",
         )
         return
 
     url = urls[0].strip()
+    tokens = [t.lower() for t in raw_text.split()]
+    style = "polaroid" if ("polaroid" in tokens or "p" in tokens) else "classic"
+
     status_msg = await message.answer(
-        "<b>↻ ɢᴇɴᴇʀᴀᴛɪɴɢ ʜᴅ ʙᴀɴɴᴇʀ ᴘʀᴇᴠɪᴇᴡ...</b>",
+        f"<b>↻ ɢᴇɴᴇʀᴀᴛɪɴɢ ʜᴅ {style.upper()} ʙᴀɴɴᴇʀ ᴘʀᴇᴠɪᴇᴡ...</b>",
         parse_mode="HTML",
     )
 
@@ -1866,6 +1872,10 @@ async def cmd_banner_preview(message: Message, bot: Bot) -> None:
             cover_bytes=cover_bytes,
             title=res.get("title") or "Untitled",
             synopsis=res.get("synopsis") or "",
+            style=style,
+            genres=res.get("genres"),
+            chapters=res.get("chapters_count") or len(res.get("chapters") or []),
+            rating=res.get("rating"),
         )
         if not banner_bytes:
             await status_msg.edit_text(
@@ -1876,9 +1886,9 @@ async def cmd_banner_preview(message: Message, bot: Bot) -> None:
 
         await bot.send_photo(
             chat_id=message.chat.id,
-            photo=BufferedInputFile(banner_bytes, filename="banner_preview.jpg"),
+            photo=BufferedInputFile(banner_bytes, filename=f"banner_{style}.jpg"),
             caption=(
-                f"<b>◈ ʙᴀɴɴᴇʀ ᴘʀᴇᴠɪᴇᴡ</b>\n"
+                f"<b>◈ ʙᴀɴɴᴇʀ ᴘʀᴇᴠɪᴇᴡ ({style.upper()})</b>\n"
                 f"<blockquote>▸ ᴛɪᴛʟᴇ : <code>{html.escape(res.get('title') or 'Untitled')}</code>\n"
                 f"▸ sᴏᴜʀᴄᴇ : <code>{html.escape(res.get('source') or 'unknown')}</code></blockquote>"
             ),

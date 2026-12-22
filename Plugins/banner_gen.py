@@ -1,8 +1,9 @@
 import asyncio
+import colorsys
 import os
 import textwrap
 from io import BytesIO
-from typing import Optional
+from typing import Optional, Sequence, Tuple
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -105,6 +106,10 @@ def _draw_right_soft_gradient(canvas: Image.Image, start_x: int, total_w: int, h
     canvas.paste(overlay, (start_x, height - grad_h), overlay)
 
 
+# ============================================================================
+# TEMPLATE 1: CLASSIC SPLIT BANNER (UNTOUCHED)
+# ============================================================================
+
 def _build_banner_sync(
     cover_bytes: bytes,
     title: str,
@@ -205,7 +210,6 @@ def _build_banner_sync(
     bm_cy = btn_y + pill_h // 2
     bm_r = 34
     draw.ellipse([bm_cx - bm_r, bm_cy - bm_r, bm_cx + bm_r, bm_cy + bm_r], fill=(14, 15, 18, 255))
-    # White bookmark ribbon icon inside circle
     draw.polygon(
         [
             (bm_cx - 10, bm_cy - 13),
@@ -242,31 +246,25 @@ def _build_banner_sync(
         fill=(14, 15, 18, 255),
     )
 
-    # Simple vector icons inside nav bar
     iy = nav_y + nav_h // 2
-    # Home icon
     hx_i = nav_x + 92
     draw.polygon([(hx_i, iy - 14), (hx_i - 15, iy - 1), (hx_i + 15, iy - 1)], outline=(245, 245, 245, 255), width=2)
     draw.rectangle([hx_i - 10, iy - 1, hx_i + 10, iy + 13], outline=(245, 245, 245, 255), width=2)
 
-    # Search icon
     sx_i = nav_x + 205
     draw.ellipse([sx_i - 11, iy - 13, sx_i + 7, iy + 5], outline=(245, 245, 245, 255), width=3)
     draw.line([(sx_i + 5, iy + 3), (sx_i + 13, iy + 12)], fill=(245, 245, 245, 255), width=3)
 
-    # Center Red "+" Floating Circle
     plus_r = 46
     draw.ellipse([mid_rx - plus_r, iy - plus_r, mid_rx + plus_r, iy + plus_r], fill=(224, 42, 38, 255), outline=(248, 249, 251, 255), width=6)
     draw.line([(mid_rx - 15, iy), (mid_rx + 15, iy)], fill=(255, 255, 255, 255), width=5)
     draw.line([(mid_rx, iy - 15), (mid_rx, iy + 15)], fill=(255, 255, 255, 255), width=5)
 
-    # Heart icon (right-1)
     ht_x = nav_x + nav_w - 205
     draw.ellipse([ht_x - 12, iy - 11, ht_x, iy + 1], outline=(245, 245, 245, 255), width=2)
     draw.ellipse([ht_x, iy - 11, ht_x + 12, iy + 1], outline=(245, 245, 245, 255), width=2)
     draw.polygon([(ht_x - 11, iy - 2), (ht_x + 11, iy - 2), (ht_x, iy + 12)], outline=(245, 245, 245, 255), width=2)
 
-    # Share icon (right-2)
     sh_x = nav_x + nav_w - 92
     draw.line([(sh_x - 10, iy), (sh_x + 8, iy - 10)], fill=(245, 245, 245, 255), width=2)
     draw.line([(sh_x - 10, iy), (sh_x + 8, iy + 10)], fill=(245, 245, 245, 255), width=2)
@@ -278,16 +276,336 @@ def _build_banner_sync(
     return out.getvalue()
 
 
+# ============================================================================
+# TEMPLATE 2: POLAROID 3-CARD EDITORIAL BANNER
+# ============================================================================
+
+def _extract_accent_color(img: Image.Image) -> Tuple[int, int, int]:
+    """Picks a clean, vibrant accent color from the cover image (fallback: crimson-magenta)."""
+    fallback = (212, 20, 90)
+    try:
+        small = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR)
+        best_rgb = None
+        best_score = 0.0
+        for r, g, b in small.getdata():
+            h, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
+            if s < 0.42 or v < 0.35 or v > 0.94:
+                continue
+            # Slight preference for rich saturated tones that pop on white
+            score = (s * 1.4) + (0.6 - abs(v - 0.68))
+            if score > best_score:
+                best_score = score
+                best_rgb = (r, g, b)
+
+        if best_rgb:
+            # Normalize brightness/saturation so text & pill remain crisp on white
+            h, s, v = colorsys.rgb_to_hsv(best_rgb[0] / 255.0, best_rgb[1] / 255.0, best_rgb[2] / 255.0)
+            s = min(max(s, 0.72), 0.92)
+            v = min(max(v, 0.58), 0.80)
+            nr, ng, nb = colorsys.hsv_to_rgb(h, s, v)
+            return (int(nr * 255), int(ng * 255), int(nb * 255))
+    except Exception:
+        pass
+    return fallback
+
+
+def _tint_pastel(rgb: Tuple[int, int, int], factor: float = 0.90) -> Tuple[int, int, int, int]:
+    """Blends an RGB accent color toward white for soft background geometric shapes."""
+    r = int(rgb[0] + (255 - rgb[0]) * factor)
+    g = int(rgb[1] + (255 - rgb[1]) * factor)
+    b = int(rgb[2] + (255 - rgb[2]) * factor)
+    return (r, g, b, 255)
+
+
+def _make_crop_variant(img: Image.Image, variant: str) -> Image.Image:
+    """Creates distinct zoomed/shifted crops from the main cover when extra panels are absent."""
+    w, h = img.size
+    if variant == "top_left":
+        return img.crop((0, 0, int(w * 0.78), int(h * 0.72)))
+    if variant == "mid_right":
+        return img.crop((int(w * 0.18), int(h * 0.14), w, int(h * 0.86)))
+    return img
+
+
+def _make_polaroid_card(
+    img: Image.Image,
+    card_num: str,
+    sub_label: str,
+    accent_rgb: Tuple[int, int, int],
+    card_w: int,
+    card_h: int,
+    angle: float,
+) -> Image.Image:
+    """Renders a tilted white Polaroid frame with soft drop shadow and corner badges."""
+    border_side = 24
+    border_top = 24
+    border_bottom = 94
+
+    photo_w = card_w - (border_side * 2)
+    photo_h = card_h - border_top - border_bottom
+
+    card = Image.new("RGBA", (card_w, card_h), (255, 255, 255, 255))
+    cdraw = ImageDraw.Draw(card)
+
+    # Subtle outer hairline border on white frame
+    cdraw.rectangle([0, 0, card_w - 1, card_h - 1], outline=(228, 232, 238, 255), width=2)
+
+    # Photo area
+    fitted = _fit_cover(img.convert("RGB"), photo_w, photo_h).convert("RGBA")
+    card.paste(fitted, (border_side, border_top))
+
+    # Top-right dark badge ("01" / "02" / "03")
+    f_badge = _load_font(20, bold=True)
+    bx2 = border_side + photo_w - 14
+    by1 = border_top + 14
+    bx1 = bx2 - 46
+    by2 = by1 + 32
+    cdraw.rounded_rectangle([bx1, by1, bx2, by2], radius=6, fill=(22, 24, 30, 215))
+    cdraw.text((bx1 + 10, by1 + 4), card_num, font=f_badge, fill=(255, 255, 255, 255))
+
+    # Bottom-left accent bar + "CARD XX"
+    f_card_lbl = _load_font(24, bold=True)
+    ly = card_h - border_bottom + 28
+    cdraw.rectangle([border_side, ly + 2, border_side + 7, ly + 28], fill=accent_rgb + (255,))
+    cdraw.text((border_side + 18, ly), f"CARD {card_num}", font=f_card_lbl, fill=(24, 26, 32, 255))
+
+    # Bottom-right mini sub-label
+    f_sub = _load_font(13, bold=True)
+    sub_w = int(cdraw.textlength(sub_label, font=f_sub))
+    sx = card_w - border_side - sub_w
+    cdraw.rectangle([sx + sub_w // 2 - 12, ly + 4, sx + sub_w // 2 + 12, ly + 10], fill=accent_rgb + (140,))
+    cdraw.text((sx, ly + 16), sub_label, font=f_sub, fill=(135, 140, 150, 255))
+
+    # Add padding for soft drop shadow before rotation
+    pad = 44
+    stage = Image.new("RGBA", (card_w + pad * 2, card_h + pad * 2), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (card_w + pad * 2, card_h + pad * 2), (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(shadow)
+    sdraw.rectangle(
+        [pad + 6, pad + 14, pad + card_w + 6, pad + card_h + 14],
+        fill=(15, 20, 32, 78),
+    )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=18))
+
+    stage.alpha_composite(shadow)
+    stage.paste(card, (pad, pad), card)
+
+    return stage.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+
+
+def _build_polaroid_banner_sync(
+    cover_bytes: bytes,
+    title: str,
+    synopsis: str,
+    extra_images: Optional[Sequence[bytes]] = None,
+    genres: Optional[Sequence[str]] = None,
+    chapters: Optional[str] = None,
+    rating: Optional[str] = None,
+    brand_top: str = "MANHWA",
+    brand_bottom: str = "FLIX",
+) -> bytes:
+    clean_title, clean_syn = censor_caption_fields(title or "Untitled", synopsis or "")
+    clean_title = (clean_title or "Untitled").strip().upper()
+    clean_syn = (clean_syn or "Read the latest chapters in HD exclusively on Manhwa Flix.").strip()
+
+    with Image.open(BytesIO(cover_bytes)) as raw_cover:
+        main_cover = raw_cover.convert("RGB")
+        accent = _extract_accent_color(main_cover)
+
+        # Resolve 3 images: Card 03 = Main Cover, Card 01 & 02 = Extra panels or smart cover crops
+        card_imgs = [None, None, main_cover]
+        if extra_images:
+            loaded = []
+            for b in extra_images[:2]:
+                if not b:
+                    continue
+                try:
+                    with Image.open(BytesIO(b)) as ex:
+                        loaded.append(ex.convert("RGB"))
+                except Exception:
+                    continue
+            if len(loaded) >= 1:
+                card_imgs[0] = loaded[0]
+            if len(loaded) >= 2:
+                card_imgs[1] = loaded[1]
+
+        if card_imgs[0] is None:
+            card_imgs[0] = _make_crop_variant(main_cover, "top_left")
+        if card_imgs[1] is None:
+            card_imgs[1] = _make_crop_variant(main_cover, "mid_right")
+
+    accent_rgba = accent + (255,)
+    pastel_bg = _tint_pastel(accent, factor=0.91)
+    pastel_dot = _tint_pastel(accent, factor=0.72)
+
+    canvas = Image.new("RGBA", (_W, _H), (252, 253, 255, 255))
+    draw = ImageDraw.Draw(canvas)
+
+    # 1. Soft Background Geometric Accents (Pastel Diamonds + Subtle Dot Grids)
+    draw.polygon([(870, 0), (1090, 210), (870, 420), (650, 210)], fill=pastel_bg)
+    draw.polygon([(0, 680), (290, 970), (160, 1080), (0, 1080)], fill=pastel_bg)
+
+    # Top-center dot grid
+    for r in range(5):
+        for c in range(6):
+            dx = 905 + c * 28
+            dy = 175 + r * 28
+            draw.ellipse([dx - 3, dy - 3, dx + 3, dy + 3], fill=pastel_dot)
+
+    # Bottom-right dot grid
+    for r in range(4):
+        for c in range(5):
+            dx = 1750 + c * 28
+            dy = 825 + r * 28
+            draw.ellipse([dx - 3, dy - 3, dx + 3, dy + 3], fill=pastel_dot)
+
+    # 2. Top-Left Bookmark Ribbon & Top Accent Triangle
+    draw.polygon([(56, 0), (114, 0), (114, 78), (85, 102), (56, 78)], fill=accent_rgba)
+    draw.polygon([(396, 0), (500, 0), (448, 86)], fill=accent_rgba)
+
+    # 3. Top Editorial Navigation Strip
+    f_nav = _load_font(21, bold=True)
+    nav_items = [("CHAPTERS", 148), ("HOME", 416), ("LATEST", 636), ("DETAIL & MORE", 836)]
+    for label, nx in nav_items:
+        draw.text((nx, 102), label, font=f_nav, fill=(22, 24, 30, 255))
+        if label == "HOME":
+            tw = int(draw.textlength(label, font=f_nav))
+            draw.rounded_rectangle([nx + 6, 134, nx + tw - 6, 141], radius=3, fill=accent_rgba)
+
+    # 4. Left Content Column
+    left_x = 150
+
+    # Brand Mini-Header
+    f_brand_hdr = _load_font(26, bold=True)
+    draw.rectangle([left_x + 8, 276, left_x + 28, 282], fill=(70, 74, 84, 255))
+    draw.text((left_x + 56, 266), brand_top, font=f_brand_hdr, fill=(24, 26, 32, 255))
+    bt_w = int(draw.textlength(brand_top + " ", font=f_brand_hdr))
+    draw.text((left_x + 56 + bt_w, 266), brand_bottom, font=f_brand_hdr, fill=accent_rgba)
+
+    # Bold 2-Line Title (Line 2 in dynamic accent color)
+    title_size = 86 if len(clean_title) <= 22 else 74
+    f_title = _load_font(title_size, bold=True)
+    wrap_chars = 16 if title_size == 86 else 20
+    title_lines = textwrap.wrap(clean_title, width=wrap_chars)[:2]
+    if len(textwrap.wrap(clean_title, width=wrap_chars)) > 2 and len(title_lines) == 2:
+        title_lines[1] = title_lines[1].rstrip(" .,-")[: max(1, wrap_chars - 3)] + "..."
+
+    ty = 342
+    for idx, line in enumerate(title_lines):
+        fill = accent_rgba if idx == 1 else (18, 20, 26, 255)
+        draw.text((left_x, ty), line, font=f_title, fill=fill)
+        ty += int(title_size * 1.15)
+
+    # Metadata Row
+    meta_parts = []
+    if rating and str(rating).strip().upper() != "N/A":
+        meta_parts.append(str(rating).strip())
+    if genres:
+        g_clean = " · ".join(str(g).strip().upper() for g in genres[:2] if str(g).strip())
+        if g_clean:
+            meta_parts.append(g_clean)
+    if chapters:
+        ch_str = str(chapters).strip().upper()
+        meta_parts.append(ch_str if "CH" in ch_str else f"{ch_str} (CH)")
+    meta_parts.append("MANHWA")
+    meta_line = "  |  ".join(meta_parts)
+
+    f_meta = _load_font(22, bold=True)
+    my = ty + 14
+    draw.text((left_x, my), meta_line, font=f_meta, fill=(142, 148, 158, 255))
+
+    # Accent Line + 5 Dots Divider
+    div_y = my + 48
+    draw.line([(left_x, div_y), (left_x + 122, div_y)], fill=accent_rgba, width=3)
+    for i in range(5):
+        dx = left_x + 144 + i * 20
+        draw.ellipse([dx - 4, div_y - 4, dx + 4, div_y + 4], fill=accent_rgba)
+
+    # 3-Line Synopsis
+    f_syn = _load_font(23, bold=False)
+    syn_lines = textwrap.wrap(clean_syn[:280], width=48)[:3]
+    sy = div_y + 38
+    for line in syn_lines:
+        draw.text((left_x, sy), line, font=f_syn, fill=(92, 96, 108, 255))
+        sy += 38
+
+    # Action Row: Colored "READ NOW" Pill + Circular Icon + Diamond Accent
+    btn_y = max(sy + 48, 712)
+    pill_w, pill_h = 228, 72
+    draw.rounded_rectangle(
+        [left_x, btn_y, left_x + pill_w, btn_y + pill_h],
+        radius=36,
+        fill=accent_rgba,
+    )
+    f_btn = _load_font(22, bold=True)
+    btn_txt = "READ NOW"
+    btn_tw = int(draw.textlength(btn_txt, font=f_btn))
+    draw.text((left_x + (pill_w - btn_tw) // 2, btn_y + 22), btn_txt, font=f_btn, fill=(255, 255, 255, 255))
+
+    # Circular Book Icon Button
+    c_cx = left_x + pill_w + 56
+    c_cy = btn_y + pill_h // 2
+    c_r = 36
+    draw.ellipse([c_cx - c_r, c_cy - c_r, c_cx + c_r, c_cy + c_r], fill=accent_rgba)
+    # Minimal open-book glyph inside circle
+    draw.rectangle([c_cx - 14, c_cy - 11, c_cx - 2, c_cy + 11], fill=(255, 255, 255, 255))
+    draw.rectangle([c_cx + 2, c_cy - 11, c_cx + 14, c_cy + 11], fill=(255, 255, 255, 255))
+
+    # Mini Diamond Accent
+    dm_x = c_cx + 68
+    draw.polygon([(dm_x, c_cy - 12), (dm_x + 12, c_cy), (dm_x, c_cy + 12), (dm_x - 12, c_cy)], fill=accent_rgba)
+
+    # Bottom-Left Brand Footer
+    f_foot = _load_font(24, bold=True)
+    draw.rectangle([left_x, _H - 96, left_x + 5, _H - 58], fill=accent_rgba)
+    draw.text((left_x + 20, _H - 92), f"{brand_top} {brand_bottom}", font=f_foot, fill=(148, 152, 162, 255))
+
+    # 5. Right Side: 3 Layered Tilted Polaroid Cards (Back -> Mid -> Front)
+    c1 = _make_polaroid_card(card_imgs[0], "01", "PREVIEW 01", accent, 465, 595, angle=-10)
+    c2 = _make_polaroid_card(card_imgs[1], "02", "CHAPTER FILE", accent, 495, 625, angle=9)
+    c3 = _make_polaroid_card(card_imgs[2], "03", "COVER ART", accent, 540, 680, angle=-6)
+
+    canvas.alpha_composite(c1, (955, -18))
+    canvas.alpha_composite(c2, (1270, 95))
+    canvas.alpha_composite(c3, (1015, 330))
+
+    out = BytesIO()
+    canvas.convert("RGB").save(out, format="JPEG", quality=92, subsampling=0, optimize=True)
+    return out.getvalue()
+
+
 async def generate_manhwa_banner(
     cover_bytes: bytes,
     title: str,
     synopsis: str,
+    style: str = "classic",
+    extra_images: Optional[Sequence[bytes]] = None,
+    genres: Optional[Sequence[str]] = None,
+    chapters: Optional[str] = None,
+    rating: Optional[str] = None,
 ) -> Optional[bytes]:
-    """Async wrapper that generates a 1920x1080 HD split-card banner off the event loop."""
+    """Async wrapper generating a 1920x1080 HD banner ('classic' or 'polaroid') off the event loop."""
     if not cover_bytes:
         return None
+
+    chosen = (style or "classic").strip().lower()
+    if chosen == "polaroid":
+        try:
+            return await asyncio.to_thread(
+                _build_polaroid_banner_sync,
+                cover_bytes,
+                title,
+                synopsis,
+                extra_images,
+                genres,
+                chapters,
+                rating,
+            )
+        except Exception as e:
+            log.warning(f"generate_manhwa_banner (polaroid) failed for '{title}', falling back to classic: {e}")
+
     try:
         return await asyncio.to_thread(_build_banner_sync, cover_bytes, title, synopsis)
     except Exception as e:
-        log.warning(f"generate_manhwa_banner failed for '{title}': {e}")
+        log.warning(f"generate_manhwa_banner (classic) failed for '{title}': {e}")
         return None

@@ -51,7 +51,7 @@ ADMIN_BOT_COMMANDS = [
     BotCommand(command="queue", description="◈ ᴠɪᴇᴡ ᴘᴏsᴛ ǫᴜᴇᴜᴇ"),
     BotCommand(command="scheduler", description="↻ 30-ᴅᴀʏ sᴄʜᴇᴅᴜʟᴇʀ"),
     BotCommand(command="ongoing", description="↻ ᴏɴɢᴏɪɴɢ ᴛʀᴀᴄᴋᴇʀ"),
-    BotCommand(command="banner", description="◈ ᴘʀᴇᴠɪᴇᴡ ʜᴅ ʙᴀɴɴᴇʀ"),
+    BotCommand(command="banner", description="◈ ᴘʀᴇᴠɪᴇᴡ ʙᴀɴɴᴇʀ (ᴄʟᴀssɪᴄ / ᴘᴏʟᴀʀᴏɪᴅ)"),
     BotCommand(command="track", description="＋ ᴛʀᴀᴄᴋ ᴏɴɢᴏɪɴɢ ʙʏ ɪᴅ"),
     BotCommand(command="rescrape", description="↻ ʀᴇsᴄʀᴀᴘᴇ ʜᴅ ᴘᴅғs"),
     BotCommand(command="settings", description="✦ ʙᴏᴛ & ᴄʜᴀɴɴᴇʟ sᴇᴛᴛɪɴɢs"),
