@@ -3,12 +3,19 @@ import colorsys
 import os
 import textwrap
 from io import BytesIO
-from typing import Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
 
 from config import LOGGER
 from Plugins.censor import censor_caption_fields
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    cv2 = None
+    np = None
 
 log = LOGGER(__name__)
 
@@ -19,6 +26,58 @@ _RIGHT_X = _LEFT_W
 
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _FONTS_DIR = os.path.join(_BASE_DIR, "fonts")
+_CASCADE_PATH = os.path.join(_BASE_DIR, "assets", "lbpcascade_animeface.xml")
+_FACE_CASCADE = None
+_CASCADE_TRIED = False
+
+
+def _get_face_cascade():
+    """Lazy-loads the lightweight ~250KB anime face cascade once into RAM."""
+    global _FACE_CASCADE, _CASCADE_TRIED
+    if _CASCADE_TRIED:
+        return _FACE_CASCADE
+    _CASCADE_TRIED = True
+    if cv2 is not None and os.path.exists(_CASCADE_PATH):
+        try:
+            clf = cv2.CascadeClassifier(_CASCADE_PATH)
+            if not clf.empty():
+                _FACE_CASCADE = clf
+                log.info("Loaded lbpcascade_animeface.xml for smart panel cropping.")
+        except Exception as e:
+            log.warning(f"Failed to load anime face cascade: {e}")
+    return _FACE_CASCADE
+
+
+def _detect_primary_face(img: Image.Image) -> Optional[Tuple[int, int, int, int]]:
+    """Returns (x, y, w, h) of the clearest anime/manhwa face in original image coordinates."""
+    cascade = _get_face_cascade()
+    if cascade is None or cv2 is None or np is None:
+        return None
+    try:
+        src_w, src_h = img.size
+        # Downscale width to <= 640px for fast, low-RAM detection
+        scale = min(1.0, 640.0 / float(max(src_w, 1)))
+        det_w = max(1, int(src_w * scale))
+        det_h = max(1, int(src_h * scale))
+        small = img.convert("RGB").resize((det_w, det_h), Image.Resampling.BILINEAR)
+        gray = cv2.cvtColor(np.array(small), cv2.COLOR_RGB2GRAY)
+        gray = cv2.equalizeHist(gray)
+
+        faces = cascade.detectMultiScale(
+            gray,
+            scaleFactor=1.1,
+            minNeighbors=4,
+            minSize=(28, 28),
+        )
+        if len(faces) == 0:
+            return None
+
+        # Pick the largest/clearest face
+        fx, fy, fw, fh = max(faces, key=lambda b: int(b[2]) * int(b[3]))
+        inv = 1.0 / scale
+        return (int(fx * inv), int(fy * inv), int(fw * inv), int(fh * inv))
+    except Exception:
+        return None
 
 _DISPLAY_FONT_PATHS = (
     os.path.join(_FONTS_DIR, "BebasNeue-Regular.ttf"),
@@ -65,18 +124,31 @@ def _load_font(size: int, bold: bool = False, style: str = "ui") -> ImageFont.Fr
 
 
 def _fit_cover(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
-    """Center-crops and resizes cover to fill target box with LANCZOS + subtle sharpening."""
+    """Face-locked smart crop + LANCZOS resize so character faces are never sliced off."""
     src_w, src_h = img.size
     target_ratio = target_w / float(target_h)
     src_ratio = src_w / float(src_h)
+    face = _detect_primary_face(img)
 
     if src_ratio > target_ratio:
         new_w = int(src_h * target_ratio)
-        offset = (src_w - new_w) // 2
+        if face:
+            fx, _, fw, _ = face
+            face_cx = fx + fw // 2
+            offset = max(0, min(src_w - new_w, face_cx - new_w // 2))
+        else:
+            offset = (src_w - new_w) // 2
         cropped = img.crop((offset, 0, offset + new_w, src_h))
     else:
         new_h = int(src_w / target_ratio)
-        offset = max(0, (src_h - new_h) // 4)  # bias slightly toward top/face
+        if face:
+            _, fy, _, fh = face
+            # Place face in the upper-third (~28% from top) for natural portrait headroom
+            face_cy = fy + fh // 2
+            desired_top = face_cy - int(new_h * 0.28)
+            offset = max(0, min(src_h - new_h, desired_top))
+        else:
+            offset = max(0, (src_h - new_h) // 4)  # bias slightly toward top/face
         cropped = img.crop((0, offset, src_w, min(src_h, offset + new_h)))
 
     resized = cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
@@ -572,6 +644,71 @@ def _build_polaroid_banner_sync(
     out = BytesIO()
     canvas.convert("RGB").save(out, format="JPEG", quality=92, subsampling=0, optimize=True)
     return out.getvalue()
+
+
+def _score_panel_sync(raw_bytes: bytes) -> float:
+    """Scores a candidate manhwa panel: rejects blank/text pages, rewards faces & vibrant art."""
+    try:
+        with Image.open(BytesIO(raw_bytes)) as raw:
+            rgb = raw.convert("RGB")
+            w, h = rgb.size
+            if w < 220 or h < 220:
+                return -1.0
+
+            # 1. Reject blank / solid-white / solid-black / text-only pages
+            thumb = rgb.resize((96, 96), Image.Resampling.BILINEAR)
+            stat = ImageStat.Stat(thumb)
+            avg_std = sum(stat.stddev) / 3.0
+            if avg_std < 26.0:
+                return -1.0
+
+            # 2. Color vibrancy score (skips monochrome credits/speech-bubble pages)
+            hsv_thumb = thumb.convert("HSV")
+            sat_vals = [px[1] for px in hsv_thumb.getdata()]
+            vibrant_ratio = sum(1 for s in sat_vals if s > 55) / float(len(sat_vals))
+            if vibrant_ratio < 0.08:
+                return -1.0
+
+            score = (avg_std * 0.5) + (vibrant_ratio * 80.0)
+
+            # 3. Edge/detail sharpness
+            edges = thumb.convert("L").filter(ImageFilter.FIND_EDGES)
+            edge_mean = ImageStat.Stat(edges).mean[0]
+            score += min(edge_mean, 45.0) * 0.6
+
+            # 4. Huge bonus if a clear anime/manhwa face is detected
+            face = _detect_primary_face(rgb)
+            if face:
+                _, _, fw, fh = face
+                face_area_ratio = (fw * fh) / float(max(w * h, 1))
+                score += 120.0 + min(face_area_ratio * 400.0, 40.0)
+
+            return score
+    except Exception:
+        return -1.0
+
+
+def _select_best_panels_sync(candidates: Sequence[bytes], count: int = 2) -> List[bytes]:
+    scored = []
+    for idx, b in enumerate(candidates):
+        if not b:
+            continue
+        sc = _score_panel_sync(b)
+        if sc > 0:
+            scored.append((sc, idx, b))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [item[2] for item in scored[:count]]
+
+
+async def select_best_panels(candidates: Sequence[bytes], count: int = 2) -> List[bytes]:
+    """Async wrapper that picks the top eye-catchy, face-rich panels off the event loop."""
+    if not candidates:
+        return []
+    try:
+        return await asyncio.to_thread(_select_best_panels_sync, candidates, count)
+    except Exception as e:
+        log.warning(f"select_best_panels failed: {e}")
+        return list(candidates[:count])
 
 
 async def generate_manhwa_banner(
