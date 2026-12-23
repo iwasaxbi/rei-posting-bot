@@ -646,62 +646,146 @@ def _build_polaroid_banner_sync(
     return out.getvalue()
 
 
-def _score_panel_sync(raw_bytes: bytes) -> float:
-    """Scores a candidate manhwa panel: rejects blank/text pages, rewards faces & vibrant art."""
+def _slice_webtoon_strip(rgb: Image.Image) -> List[Image.Image]:
+    """Splits a tall vertical webtoon strip into clean individual art panels by cutting white/black gaps."""
+    w, h = rgb.size
+    if h <= int(w * 1.55) or np is None:
+        return [rgb]
+
     try:
-        with Image.open(BytesIO(raw_bytes)) as raw:
-            rgb = raw.convert("RGB")
-            w, h = rgb.size
-            if w < 220 or h < 220:
-                return -1.0
+        scale = min(1.0, 180.0 / float(max(w, 1)))
+        sw = max(1, int(w * scale))
+        sh = max(1, int(h * scale))
+        small = np.array(rgb.resize((sw, sh), Image.Resampling.BILINEAR), dtype=np.float32)
 
-            # 1. Reject blank / solid-white / solid-black / text-only pages
-            thumb = rgb.resize((96, 96), Image.Resampling.BILINEAR)
-            stat = ImageStat.Stat(thumb)
-            avg_std = sum(stat.stddev) / 3.0
-            if avg_std < 26.0:
-                return -1.0
+        row_mean = small.mean(axis=(1, 2))
+        row_std = small.std(axis=(1, 2))
+        # A row is an empty gap if it is nearly uniform white or uniform black
+        is_gap = (row_std < 13.0) & ((row_mean > 236.0) | (row_mean < 18.0))
 
-            # 2. Color vibrancy score (skips monochrome credits/speech-bubble pages)
-            hsv_thumb = thumb.convert("HSV")
-            sat_vals = [px[1] for px in hsv_thumb.getdata()]
-            vibrant_ratio = sum(1 for s in sat_vals if s > 55) / float(len(sat_vals))
-            if vibrant_ratio < 0.08:
-                return -1.0
+        slices: List[Image.Image] = []
+        min_panel_h = max(240, int(w * 0.55))
+        in_seg = False
+        seg_start = 0
 
-            score = (avg_std * 0.5) + (vibrant_ratio * 80.0)
+        for y in range(sh):
+            if not is_gap[y] and not in_seg:
+                in_seg = True
+                seg_start = y
+            elif (is_gap[y] or y == sh - 1) and in_seg:
+                seg_end = y if is_gap[y] else sh
+                in_seg = False
+                orig_y1 = int(seg_start / scale)
+                orig_y2 = min(h, int(seg_end / scale))
+                seg_h = orig_y2 - orig_y1
+                if seg_h >= min_panel_h:
+                    # If a single continuous segment is still very tall, take its upper-middle chunk
+                    if seg_h > int(w * 2.0):
+                        orig_y2 = min(h, orig_y1 + int(w * 1.6))
+                    slices.append(rgb.crop((0, orig_y1, w, orig_y2)))
+                    if len(slices) >= 6:
+                        break
 
-            # 3. Edge/detail sharpness
-            edges = thumb.convert("L").filter(ImageFilter.FIND_EDGES)
-            edge_mean = ImageStat.Stat(edges).mean[0]
-            score += min(edge_mean, 45.0) * 0.6
-
-            # 4. Huge bonus if a clear anime/manhwa face is detected
-            face = _detect_primary_face(rgb)
-            if face:
-                _, _, fw, fh = face
-                face_area_ratio = (fw * fh) / float(max(w * h, 1))
-                score += 120.0 + min(face_area_ratio * 400.0, 40.0)
-
-            return score
+        return slices if slices else [rgb]
     except Exception:
+        return [rgb]
+
+
+def _score_sliced_panel(rgb: Image.Image) -> float:
+    """Rejects blank/white-heavy/text panels and scores art by vibrancy, detail, and anime face."""
+    w, h = rgb.size
+    if w < 240 or h < 240:
         return -1.0
+
+    thumb = rgb.resize((80, 80), Image.Resampling.BILINEAR)
+    stat = ImageStat.Stat(thumb)
+    avg_std = sum(stat.stddev) / 3.0
+    if avg_std < 28.0:
+        return -1.0
+
+    # Strict white/black empty-space rejection (>35% blank = reject)
+    pixels = list(thumb.getdata())
+    total_px = float(len(pixels))
+    blank_px = sum(
+        1
+        for r, g, b in pixels
+        if (r > 236 and g > 236 and b > 236) or (r < 18 and g < 18 and b < 18)
+    )
+    if (blank_px / total_px) > 0.35:
+        return -1.0
+
+    # Color vibrancy check (rejects monochrome text/credit boxes)
+    hsv_thumb = thumb.convert("HSV")
+    sat_vals = [px[1] for px in hsv_thumb.getdata()]
+    vibrant_ratio = sum(1 for s in sat_vals if s > 55) / total_px
+    if vibrant_ratio < 0.10:
+        return -1.0
+
+    score = (avg_std * 0.5) + (vibrant_ratio * 85.0)
+
+    # Edge/detail sharpness
+    edges = thumb.convert("L").filter(ImageFilter.FIND_EDGES)
+    edge_mean = ImageStat.Stat(edges).mean[0]
+    score += min(edge_mean, 45.0) * 0.6
+
+    # Single-pass anime face bonus on the clean sliced panel
+    face = _detect_primary_face(rgb)
+    if face:
+        _, _, fw, fh = face
+        face_area_ratio = (fw * fh) / float(max(w * h, 1))
+        score += 130.0 + min(face_area_ratio * 450.0, 45.0)
+
+    return score
 
 
 def _select_best_panels_sync(candidates: Sequence[bytes], count: int = 2) -> List[bytes]:
     scored = []
-    for idx, b in enumerate(candidates):
-        if not b:
+    for strip_idx, raw_bytes in enumerate(candidates):
+        if not raw_bytes:
             continue
-        sc = _score_panel_sync(b)
-        if sc > 0:
-            scored.append((sc, idx, b))
+        try:
+            with Image.open(BytesIO(raw_bytes)) as raw:
+                rgb = raw.convert("RGB")
+                for panel in _slice_webtoon_strip(rgb):
+                    sc = _score_sliced_panel(panel)
+                    if sc > 0:
+                        scored.append((sc, strip_idx, panel))
+        except Exception:
+            continue
+
+    if not scored:
+        return []
+
     scored.sort(key=lambda x: x[0], reverse=True)
-    return [item[2] for item in scored[:count]]
+
+    # Prefer picking top panels from distinct strips so Card 01 & Card 02 look varied
+    chosen_panels: List[Image.Image] = []
+    used_strips: set = set()
+    for sc, s_idx, panel in scored:
+        if s_idx in used_strips:
+            continue
+        chosen_panels.append(panel)
+        used_strips.add(s_idx)
+        if len(chosen_panels) >= count:
+            break
+
+    if len(chosen_panels) < count:
+        for sc, s_idx, panel in scored:
+            if panel not in chosen_panels:
+                chosen_panels.append(panel)
+                if len(chosen_panels) >= count:
+                    break
+
+    result_bytes: List[bytes] = []
+    for p in chosen_panels[:count]:
+        buf = BytesIO()
+        p.save(buf, format="JPEG", quality=90)
+        result_bytes.append(buf.getvalue())
+    return result_bytes
 
 
 async def select_best_panels(candidates: Sequence[bytes], count: int = 2) -> List[bytes]:
-    """Async wrapper that picks the top eye-catchy, face-rich panels off the event loop."""
+    """Async wrapper that slices webtoon strips and picks the cleanest, face-rich panels."""
     if not candidates:
         return []
     try:

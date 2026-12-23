@@ -1880,8 +1880,8 @@ async def cmd_banner_preview(message: Message, bot: Bot) -> None:
                         # Skip first 2 & last 2 pages (credits/ads) when enough pages exist
                         pool = page_urls[2:-2] if len(page_urls) > 6 else page_urls
                         if pool:
-                            step = max(1, len(pool) // 6)
-                            sample_urls = pool[::step][:6]
+                            step = max(1, len(pool) // 3)
+                            sample_urls = pool[::step][:3]
                             downloaded = await asyncio.gather(
                                 *(
                                     download_cover_bytes(p_url, source=source_name)
