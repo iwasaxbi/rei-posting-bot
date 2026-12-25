@@ -287,18 +287,42 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
     batch_id = item.get("batch_id") or manga_id
     is_completed = str(status).strip().lower() in ("completed", "finished", "complete")
 
+    # Silently dump banner into Private DB Channel so File Store Bot can self-cache it (0ms)
+    banner_channel_id = None
+    banner_msg_id = None
+    db_ch = await db.get_db_channel()
+    if db_ch and final_banner:
+        try:
+            db_banner_msg = await bot.send_photo(
+                chat_id=db_ch,
+                photo=final_banner,
+                caption=f"🎨 Banner | {html.escape(title)} (<code>{html.escape(str(batch_id))}</code>)",
+                parse_mode="HTML",
+                disable_notification=True,
+            )
+            if db_banner_msg:
+                banner_channel_id = int(db_ch)
+                banner_msg_id = int(db_banner_msg.message_id)
+        except Exception as e:
+            log.warning(f"Silent DB-channel banner dump failed for {title}: {e}")
+
+    update_fields: Dict[str, Any] = {
+        "banner_photo": final_banner,
+        "source": source,
+        "manga_link": str(item.get("manga_link", "")).strip().rstrip("/"),
+        "manga_status": "Completed" if is_completed else "Ongoing",
+        "updated_at": datetime.now(timezone.utc),
+    }
+    update_ops: Dict[str, Any] = {"$set": update_fields}
+    if banner_channel_id and banner_msg_id:
+        update_fields["banner_channel_id"] = banner_channel_id
+        update_fields["banner_msg_id"] = banner_msg_id
+        update_ops["$unset"] = {"fs_banner_file_id": ""}
+
     # Sync banner & metadata to Library without touching AxbiFlixBot's `status: posted`
     await db.recent_batches.update_one(
         {"_id": str(batch_id)},
-        {
-            "$set": {
-                "banner_photo": final_banner,
-                "source": source,
-                "manga_link": str(item.get("manga_link", "")).strip().rstrip("/"),
-                "manga_status": "Completed" if is_completed else "Ongoing",
-                "updated_at": datetime.now(timezone.utc),
-            }
-        },
+        update_ops,
     )
 
     # Register in Ongoing Tracker if still Ongoing
