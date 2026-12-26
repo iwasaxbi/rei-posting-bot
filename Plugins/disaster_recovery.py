@@ -483,15 +483,18 @@ async def cmd_backup(message: Message) -> None:
         "<blockquote>↻ ᴄʀᴇᴀᴛɪɴɢ sᴛʀᴇᴀᴍɪɴɢ ᴅᴀᴛᴀʙᴀsᴇ ʙᴀᴄᴋᴜᴘ...</blockquote>",
         parse_mode="HTML",
     )
+    log_ch = await db.get_log_channel()
     ok, detail = await run_streaming_backup(
         bot=message.bot,
-        target_chat_id=message.chat.id,
+        target_chat_id=log_ch or message.chat.id,
         trigger_label="Manual",
     )
+    dest_label = "ʟᴏɢ ᴄʜᴀɴɴᴇʟ" if log_ch else "ᴅᴍ"
     if ok:
         await status_msg.edit_text(
             f"<b>✓ ʙᴀᴄᴋᴜᴘ ᴄᴏᴍᴘʟᴇᴛᴇ</b>\n\n"
-            f"<blockquote>▸ ᴇxᴘᴏʀᴛᴇᴅ: <code>{html.escape(detail)}</code></blockquote>",
+            f"<blockquote>▸ ᴇxᴘᴏʀᴛᴇᴅ: <code>{html.escape(detail)}</code>\n"
+            f"▸ sᴇɴᴛ ᴛᴏ: <code>{dest_label}</code></blockquote>",
             parse_mode="HTML",
         )
     else:
