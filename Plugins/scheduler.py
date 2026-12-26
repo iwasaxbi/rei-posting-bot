@@ -14,6 +14,7 @@ from PIL import Image
 from config import Config, LOGGER
 from database.database import db
 from Plugins.banner_gen import generate_manhwa_banner
+from Plugins.disaster_recovery import weekly_backup_loop
 from Plugins.downloading import (
     CurlAsyncSession,
     _DEFAULT_HEADERS,
@@ -287,36 +288,42 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
     batch_id = item.get("batch_id") or manga_id
     is_completed = str(status).strip().lower() in ("completed", "finished", "complete")
 
-    # Silently dump banner into Private DB Channel so File Store Bot can self-cache it (0ms)
+    # Silently dump full Master Post into Private DB Channel (Dual Purpose:
+    # 1. File Store Bot 0ms banner self-caching | 2. /rebuild_channel copy_message source)
     banner_channel_id = None
-    banner_msg_id = None
+    master_post_msg_id = None
     db_ch = await db.get_db_channel()
     if db_ch and final_banner:
         try:
-            db_banner_msg = await bot.send_photo(
+            db_master_msg = await bot.send_photo(
                 chat_id=db_ch,
                 photo=final_banner,
-                caption=f"🎨 Banner | {html.escape(title)} (<code>{html.escape(str(batch_id))}</code>)",
+                caption=caption,
                 parse_mode="HTML",
+                reply_markup=markup,
+                has_spoiler=True,
                 disable_notification=True,
             )
-            if db_banner_msg:
+            if db_master_msg:
                 banner_channel_id = int(db_ch)
-                banner_msg_id = int(db_banner_msg.message_id)
+                master_post_msg_id = int(db_master_msg.message_id)
         except Exception as e:
-            log.warning(f"Silent DB-channel banner dump failed for {title}: {e}")
+            log.warning(f"Silent DB-channel Master Post dump failed for {title}: {e}")
 
     update_fields: Dict[str, Any] = {
         "banner_photo": final_banner,
         "source": source,
         "manga_link": str(item.get("manga_link", "")).strip().rstrip("/"),
+        "manga_type": manga_type,
+        "synopsis": synopsis,
         "manga_status": "Completed" if is_completed else "Ongoing",
         "updated_at": datetime.now(timezone.utc),
     }
     update_ops: Dict[str, Any] = {"$set": update_fields}
-    if banner_channel_id and banner_msg_id:
+    if banner_channel_id and master_post_msg_id:
         update_fields["banner_channel_id"] = banner_channel_id
-        update_fields["banner_msg_id"] = banner_msg_id
+        update_fields["banner_msg_id"] = master_post_msg_id
+        update_fields["master_post_msg_id"] = master_post_msg_id
         update_ops["$unset"] = {"fs_banner_file_id": ""}
 
     # Sync banner & metadata to Library without touching AxbiFlixBot's `status: posted`
@@ -897,13 +904,14 @@ async def rescrape_manga_by_id(
 # ◆ ENGINE LIFECYCLE MANAGEMENT
 # ============================================================
 def start_background_engines(bot: Bot) -> None:
-    """Starts all 3 background autopilot loops safely."""
+    """Starts all 4 background autopilot & disaster-recovery loops safely."""
     stop_background_engines()
     reset_dump_stop()
     _engine_tasks.append(asyncio.create_task(_pdf_dumper_loop(bot)))
     _engine_tasks.append(asyncio.create_task(_ist_scheduler_loop(bot)))
     _engine_tasks.append(asyncio.create_task(_ongoing_updater_loop(bot)))
-    log.info("All 3 Autopilot Background Engines are running.")
+    _engine_tasks.append(asyncio.create_task(weekly_backup_loop(bot)))
+    log.info("All 4 Autopilot & Disaster-Recovery Background Engines are running.")
 
 
 def stop_background_engines() -> None:

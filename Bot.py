@@ -15,8 +15,7 @@ except ImportError:
 from config import Config, LOGGER
 from database.database import db
 from Plugins.commands_menu import commands_router, sync_bot_commands
-from Plugins.commands_menu import commands_router, sync_bot_commands
-from Plugins.commands_menu import commands_router, sync_bot_commands
+from Plugins.disaster_recovery import router as disaster_recovery_router
 from Plugins.menus import router as menus_router
 from Plugins.scheduler import start_background_engines, stop_background_engines
 
@@ -54,6 +53,7 @@ async def main() -> None:
     )
     dp = Dispatcher(storage=MemoryStorage())
     dp.include_router(commands_router)
+    dp.include_router(disaster_recovery_router)
     dp.include_router(menus_router)
 
     web_runner = await _start_web_server()
@@ -67,7 +67,7 @@ async def main() -> None:
         with contextlib.suppress(Exception):
             await sync_bot_commands(bot)
 
-        # 3. Drop stale updates & start all 3 autopilot background engines
+        # 3. Drop stale updates & start all 4 autopilot & disaster-recovery engines
         await bot.delete_webhook(drop_pending_updates=True)
         me = await bot.get_me()
         main_ch = await db.get_main_channel()
