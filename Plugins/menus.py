@@ -117,6 +117,18 @@ def _arm_timeout(bot: Bot, user_id: int, chat_id: int, state: FSMContext) -> Non
 # ============================================================
 # ◆ SCREEN RENDERERS (DRY & ZERO-FLICKER)
 # ============================================================
+def _get_display_name(user) -> str:
+    if not user:
+        return "User"
+    first = (getattr(user, "first_name", None) or "").strip()
+    if first:
+        return html.escape(first[:32])
+    uname = (getattr(user, "username", None) or "").strip()
+    if uname:
+        return f"@{html.escape(uname[:32])}"
+    return "User"
+
+
 async def _render_home(
     bot: Bot,
     user_id: int,
@@ -124,15 +136,31 @@ async def _render_home(
     message_id: Optional[int] = None,
     user_msg_id: Optional[int] = None,
     media_changed: bool = True,
+    user_name: str = "",
 ) -> None:
     paused = await db.is_scheduler_paused()
     photo = db.pick_random_photo("START")
+
+    if db.is_admin(user_id):
+        home_text = Config.MESSAGES["HOME"]
+    else:
+        display = user_name or "User"
+        home_text = (
+            f"<b>↻ ʀᴇɪ ᴘᴏsᴛɪɴɢ ʙᴏᴛ</b>\n\n"
+            f"<blockquote>"
+            f"◆ ᴡᴇʟᴄᴏᴍᴇ, <b>{display}</b>\n"
+            f"▸ ᴍᴏᴅᴇ : <code>ᴠɪᴇᴡ-ᴏɴʟʏ ᴘʀᴇᴠɪᴇᴡ</code>\n"
+            f"▸ ᴇxᴘʟᴏʀᴇ ᴛʜᴇ ǫᴜᴇᴜᴇ, 30-ᴅᴀʏ sᴄʜᴇᴅᴜʟᴇʀ, ᴏɴɢᴏɪɴɢ ᴛʀᴀᴄᴋᴇʀ &amp; ʟɪʙʀᴀʀʏ ᴜɪ.\n"
+            f"▸ ᴀᴅᴍɪɴ ᴀᴄᴛɪᴏɴs &amp; ᴘʀɪᴠᴀᴛᴇ sᴇᴛᴛɪɴɢs ᴀʀᴇ ʟᴏᴄᴋᴇᴅ."
+            f"</blockquote>"
+        )
+
     if user_msg_id is not None:
         await send_anchor_menu(
             bot=bot,
             user_id=user_id,
             chat_id=chat_id,
-            text=Config.MESSAGES["HOME"],
+            text=home_text,
             reply_markup=kb_home(scheduler_paused=paused),
             user_msg_id=user_msg_id,
             photo=photo,
@@ -142,7 +170,7 @@ async def _render_home(
             bot=bot,
             user_id=user_id,
             chat_id=chat_id,
-            text=Config.MESSAGES["HOME"],
+            text=home_text,
             reply_markup=kb_home(scheduler_paused=paused),
             message_id=message_id,
             photo=photo,
@@ -341,6 +369,7 @@ async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
         user_id=message.from_user.id,
         chat_id=message.chat.id,
         user_msg_id=message.message_id,
+        user_name=_get_display_name(message.from_user),
     )
 
 
@@ -359,6 +388,7 @@ async def cb_home(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
         user_id=callback.from_user.id,
         chat_id=callback.message.chat.id,
         message_id=callback.message.message_id,
+        user_name=_get_display_name(callback.from_user),
     )
 
 
