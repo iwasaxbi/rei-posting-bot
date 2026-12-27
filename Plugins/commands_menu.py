@@ -54,6 +54,8 @@ ADMIN_BOT_COMMANDS = [
     BotCommand(command="banner", description="◈ ᴘʀᴇᴠɪᴇᴡ ʙᴀɴɴᴇʀ (ᴄʟᴀssɪᴄ / ᴘᴏʟᴀʀᴏɪᴅ)"),
     BotCommand(command="track", description="＋ ᴛʀᴀᴄᴋ ᴏɴɢᴏɪɴɢ ʙʏ ɪᴅ"),
     BotCommand(command="rescrape", description="↻ ʀᴇsᴄʀᴀᴘᴇ ʜᴅ ᴘᴅғs"),
+    BotCommand(command="backup", description="✦ ᴍᴀɴᴜᴀʟ ᴅʙ ʙᴀᴄᴋᴜᴘ"),
+    BotCommand(command="rebuild_channel", description="↻ ʀᴇʙᴜɪʟᴅ ᴍᴀɪɴ ᴄʜᴀɴɴᴇʟ"),
     BotCommand(command="settings", description="✦ ʙᴏᴛ & ᴄʜᴀɴɴᴇʟ sᴇᴛᴛɪɴɢs"),
     BotCommand(command="stats", description="✦ ᴘɪᴘᴇʟɪɴᴇ & ǫᴜᴇᴜᴇ sᴛᴀᴛs"),
     BotCommand(command="sysinfo", description="✦ sʏsᴛᴇᴍ & ʀᴇsᴏᴜʀᴄᴇ ᴜsᴀɢᴇ"),
