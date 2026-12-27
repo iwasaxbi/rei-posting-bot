@@ -692,7 +692,10 @@ class Database:
             "source": (data.get("source") or "unknown").strip(),
             "status": (data.get("status") or "Ongoing").strip(),
             "chapters_count": int(data.get("chapters_count") or 0),
+            "est_mb": int(data.get("est_mb") or 0),
             "official_cover": (data.get("official_cover") or "").strip(),
+            "official_cover_raw": (data.get("official_cover_raw") or "").strip(),
+            "cover_file_id": (data.get("cover_file_id") or "").strip(),
             "synopsis": (data.get("synopsis") or "").strip(),
             "mode": (data.get("mode") or "trending").strip(),
             "state": "pending",  # pending | added | skipped
@@ -703,6 +706,14 @@ class Database:
 
     async def get_scout_candidate(self, scout_id: str) -> Optional[Dict[str, Any]]:
         return await self.scout_candidates.find_one({"scout_id": str(scout_id)})
+
+    async def set_scout_cover_file_id(self, scout_id: str, file_id: str) -> None:
+        if not scout_id or not file_id:
+            return
+        await self.scout_candidates.update_one(
+            {"scout_id": str(scout_id)},
+            {"$set": {"cover_file_id": str(file_id).strip()}},
+        )
 
     async def mark_scout_candidate_state(
         self, scout_id: str, state: str, manga_id: str = ""

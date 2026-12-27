@@ -143,8 +143,8 @@ def select_diverse_top(
     candidates: List[Dict[str, Any]], limit: int, max_per_source: int
 ) -> List[Dict[str, Any]]:
     """
-    Ranks candidates by score and interleaves across sources so no single site
-    dominates the deck.
+    Ranks candidates by score, interleaves across sources first, and then
+    backfills from remaining validated candidates so the deck hits full limit.
     """
     ranked = sorted(candidates, key=lambda x: x.get("score", 0.0), reverse=True)
 
@@ -154,9 +154,10 @@ def select_diverse_top(
         by_source.setdefault(src, []).append(c)
 
     selected: List[Dict[str, Any]] = []
+    seen_links: set[str] = set()
     per_src_count: Dict[str, int] = {}
 
-    # Round-robin pick from highest-scored per source
+    # Pass 1: Round-robin diverse pick up to max_per_source
     sources = list(by_source.keys())
     while len(selected) < limit and sources:
         next_sources: List[str] = []
@@ -166,11 +167,25 @@ def select_diverse_top(
             bucket = by_source[src]
             if not bucket or per_src_count.get(src, 0) >= max_per_source:
                 continue
-            selected.append(bucket.pop(0))
+            pick = bucket.pop(0)
+            selected.append(pick)
+            seen_links.add(pick.get("manga_link", ""))
             per_src_count[src] = per_src_count.get(src, 0) + 1
             if bucket and per_src_count[src] < max_per_source:
                 next_sources.append(src)
         sources = next_sources
+
+    # Pass 2: Backfill from remaining validated candidates if total < limit
+    if len(selected) < limit:
+        for c in ranked:
+            if len(selected) >= limit:
+                break
+            link = c.get("manga_link", "")
+            if link and link in seen_links:
+                continue
+            selected.append(c)
+            if link:
+                seen_links.add(link)
 
     return selected
 
@@ -274,25 +289,34 @@ async def render_scout_session_page(
         total_pages=len(item_ids),
     )
 
-    cover_bytes = await validate_cover_image(
-        doc.get("official_cover", ""),
-        source=doc.get("source", ""),
-        fallback_url=doc.get("official_cover_raw", ""),
-    )
+    cached_fid = (doc.get("cover_file_id") or "").strip()
+    photo_input: Any = cached_fid
+    cover_bytes: Optional[bytes] = None
+
+    if not photo_input:
+        cover_bytes = await validate_cover_image(
+            doc.get("official_cover", ""),
+            source=doc.get("source", ""),
+            fallback_url=doc.get("official_cover_raw", ""),
+        )
+        if cover_bytes:
+            photo_input = BufferedInputFile(cover_bytes, filename="scout_cover.jpg")
 
     try:
-        if cover_bytes:
+        if photo_input:
             media = InputMediaPhoto(
-                media=BufferedInputFile(cover_bytes, filename="scout_cover.jpg"),
+                media=photo_input,
                 caption=caption,
                 parse_mode="HTML",
             )
-            await bot.edit_message_media(
+            edited_msg = await bot.edit_message_media(
                 chat_id=chat_id,
                 message_id=message_id,
                 media=media,
                 reply_markup=markup,
             )
+            if not cached_fid and edited_msg and getattr(edited_msg, "photo", None):
+                await db.set_scout_cover_file_id(scout_id, edited_msg.photo[-1].file_id)
         else:
             await bot.edit_message_caption(
                 chat_id=chat_id,
@@ -344,7 +368,7 @@ async def run_scout_discovery(
 
     async with _scout_lock:
         try:
-            listings, health = await _fetch_all_source_listings(mode=mode_key, per_source_fetch=18)
+            listings, health = await _fetch_all_source_listings(mode=mode_key, per_source_fetch=30)
             log.info(f"Scout listings ({mode_key}): {health}")
 
             # Interleave URLs across all sources before scraping details
@@ -365,7 +389,7 @@ async def run_scout_discovery(
 
             for url in interleaved:
                 # Stop once we have enough diverse validated candidates to rank
-                if len(validated_pool) >= target_limit + 4:
+                if len(validated_pool) >= target_limit * 2:
                     break
 
                 if not await db.is_scout_eligible(url):
@@ -453,8 +477,9 @@ async def run_scout_discovery(
                 total_pages=len(final_deck),
             )
 
+            sent_first = None
             try:
-                await bot.send_photo(
+                sent_first = await bot.send_photo(
                     chat_id=target_ch,
                     photo=BufferedInputFile(first["_cover_bytes"], filename="scout_cover.jpg"),
                     caption=caption,
@@ -463,12 +488,16 @@ async def run_scout_discovery(
                 )
             except TelegramRetryAfter as e:
                 await asyncio.sleep(int(e.retry_after) + 2)
-                await bot.send_photo(
+                sent_first = await bot.send_photo(
                     chat_id=target_ch,
                     photo=BufferedInputFile(first["_cover_bytes"], filename="scout_cover.jpg"),
                     caption=caption,
                     parse_mode="HTML",
                     reply_markup=markup,
+                )
+            if sent_first and getattr(sent_first, "photo", None):
+                await db.set_scout_cover_file_id(
+                    first["scout_id"], sent_first.photo[-1].file_id
                 )
 
             log.info(
