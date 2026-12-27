@@ -286,7 +286,8 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
         final_banner = official_cover
 
     batch_id = item.get("batch_id") or manga_id
-    is_completed = str(status).strip().lower() in ("completed", "finished", "complete")
+    is_completed = db.is_completed_status(status)
+    main_post_msg_id = int(sent_msg.message_id) if sent_msg else None
 
     # Silently dump full Master Post into Private DB Channel (Dual Purpose:
     # 1. File Store Bot 0ms banner self-caching | 2. /rebuild_channel copy_message source)
@@ -319,6 +320,9 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
         "manga_status": "Completed" if is_completed else "Ongoing",
         "updated_at": datetime.now(timezone.utc),
     }
+    if main_post_msg_id:
+        update_fields["main_channel_id"] = int(main_ch)
+        update_fields["main_post_msg_id"] = main_post_msg_id
     update_ops: Dict[str, Any] = {"$set": update_fields}
     if banner_channel_id and master_post_msg_id:
         update_fields["banner_channel_id"] = banner_channel_id
@@ -640,27 +644,177 @@ async def check_single_ongoing(bot: Bot, manga_id: str) -> None:
             else:
                 await _sync_cbatch2_chapters(manga_id)
 
-            # Update tracker status (auto-stops if Completed)
+            # Update tracker status (auto-finalizes if Completed)
             latest_overall = res.get("latest_chapter") or doc.get("last_chapter", "0")
-            await db.track_ongoing_manga(
-                manga_id=manga_id,
-                source=res["source"],
-                manga_link=res["url"],
-                title=res["title"],
-                last_chapter=latest_overall,
-                status=res["status"],
-                batch_id=manga_id,
-                banner_photo=doc.get("banner_photo") or res.get("official_cover") or "",
-            )
-            if str(res.get("status", "")).strip().lower() in ("completed", "finished", "complete"):
-                await _notify_log(
-                    bot,
-                    f"<b>✓ ᴍᴀɴʜᴡᴀ ᴀᴜᴛᴏ-ᴄᴏᴍᴘʟᴇᴛᴇᴅ</b>\n"
-                    f"<blockquote>▸ Title: {html.escape(res['title'])}\n"
-                    f"▸ Stopped ongoing tracking (Final Ch: {html.escape(str(latest_overall))}).</blockquote>",
+            saved_banner = doc.get("banner_photo") or res.get("official_cover") or ""
+            if db.is_completed_status(res.get("status")):
+                await finalize_completed_manga(
+                    bot=bot,
+                    manga_id=manga_id,
+                    title=res.get("title") or doc.get("title") or manga_id,
+                    final_chapter=str(latest_overall),
+                    manga_type=res.get("type") or "Manhwa",
+                    synopsis=res.get("synopsis") or "",
+                    banner_photo=saved_banner,
+                    source=res.get("source") or doc.get("source", ""),
+                    trigger="auto",
+                )
+            else:
+                await db.track_ongoing_manga(
+                    manga_id=manga_id,
+                    source=res["source"],
+                    manga_link=res["url"],
+                    title=res["title"],
+                    last_chapter=latest_overall,
+                    status=res["status"],
+                    batch_id=manga_id,
+                    banner_photo=saved_banner,
                 )
         except Exception as e:
             log.error(f"check_single_ongoing error ({manga_id}): {e}", exc_info=True)
+
+
+async def finalize_completed_manga(
+    bot: Bot,
+    manga_id: str,
+    title: str = "",
+    final_chapter: str = "",
+    manga_type: str = "",
+    synopsis: str = "",
+    banner_photo: str = "",
+    source: str = "",
+    trigger: str = "auto",
+) -> None:
+    """
+    Official completion pipeline (used by both auto-detect & manual odone: button):
+    1. Marks Completed in ongoing_tracker + recent_batches (Library).
+    2. Edits Main Channel post caption in-place to Status: Completed (when msg_id exists).
+    3. Posts a clean Series Completed notice to the Updates Channel.
+    4. Sends a summary to the Log Channel.
+    """
+    mid = str(manga_id).strip()
+    ong_doc = await db.ongoing_tracker.find_one({"_id": mid}) or {}
+    lib_doc = await db.find_library_doc(mid) or {}
+
+    final_title = (title or ong_doc.get("title") or lib_doc.get("title") or mid).strip()
+    final_ch = str(
+        final_chapter
+        or ong_doc.get("last_chapter")
+        or lib_doc.get("file_count")
+        or len(lib_doc.get("message_ids") or [])
+        or "0"
+    ).strip()
+    final_type = (manga_type or lib_doc.get("manga_type") or "Manhwa").strip()
+    final_syn = (synopsis or lib_doc.get("synopsis") or "").strip()
+    final_banner = (
+        banner_photo
+        or ong_doc.get("banner_photo")
+        or lib_doc.get("banner_photo")
+        or ""
+    ).strip()
+    final_source = (source or ong_doc.get("source") or lib_doc.get("source") or "").strip()
+
+    # 1. Sync Completed status in DB (Ongoing + Library)
+    await db.mark_manga_completed(mid, final_chapter=final_ch)
+
+    redir = await db.get_redirect_base_url()
+    markup = kb_read_now(mid, redirect_override=redir)
+
+    # 2. In-place Main Channel caption edit (if original post msg_id is stored)
+    main_edited = False
+    main_ch_id = lib_doc.get("main_channel_id") or await db.get_main_channel()
+    main_msg_id = lib_doc.get("main_post_msg_id")
+    if main_ch_id and main_msg_id:
+        new_caption = format_main_post_caption(
+            title=final_title,
+            manga_type=final_type,
+            chapters=final_ch,
+            status="Completed",
+            synopsis=final_syn,
+        )
+        try:
+            await bot.edit_message_caption(
+                chat_id=int(main_ch_id),
+                message_id=int(main_msg_id),
+                caption=new_caption,
+                parse_mode="HTML",
+                reply_markup=markup,
+            )
+            main_edited = True
+        except TelegramBadRequest as e:
+            if "not modified" in str(e).lower():
+                main_edited = True
+            else:
+                log.warning(f"Main channel caption edit failed for {final_title}: {e}")
+        except Exception as e:
+            log.warning(f"Main channel caption edit error for {final_title}: {e}")
+
+    # 3. Official Series Completed notice in Updates Channel
+    updates_sent = False
+    updates_ch = await db.get_updates_channel()
+    if updates_ch:
+        comp_caption = (
+            f"<b>✓ sᴇʀɪᴇs ᴄᴏᴍᴘʟᴇᴛᴇᴅ</b>\n\n"
+            f"<blockquote>"
+            f"▸ ᴛɪᴛʟᴇ : <b>{html.escape(final_title)}</b>\n"
+            f"▸ sᴛᴀᴛᴜs : <code>Completed</code>\n"
+            f"▸ ᴛᴏᴛᴀʟ ᴄʜᴀᴘᴛᴇʀs : <code>{html.escape(final_ch)}</code>\n"
+            f"▸ ᴀʟʟ ᴄʜᴀᴘᴛᴇʀs ᴀʀᴇ ɴᴏᴡ ʀᴇᴀᴅʏ ᴛᴏ ʙɪɴɢᴇ ɪɴ ʜᴅ."
+            f"</blockquote>"
+        )
+        try:
+            photo_payload: Any = final_banner
+            if final_banner and final_banner.startswith(("http://", "https://")):
+                cover_bytes = await download_cover_bytes(final_banner, source=final_source)
+                if cover_bytes:
+                    banner_bytes = await generate_manhwa_banner(
+                        cover_bytes=cover_bytes,
+                        title=final_title,
+                        synopsis=final_syn,
+                    )
+                    photo_payload = (
+                        BufferedInputFile(banner_bytes, filename="completed_banner.jpg")
+                        if banner_bytes
+                        else BufferedInputFile(cover_bytes, filename="cover.jpg")
+                    )
+                else:
+                    photo_payload = ""
+
+            if photo_payload:
+                await bot.send_photo(
+                    chat_id=updates_ch,
+                    photo=photo_payload,
+                    caption=comp_caption,
+                    parse_mode="HTML",
+                    reply_markup=markup,
+                    has_spoiler=False,
+                )
+            else:
+                await bot.send_message(
+                    chat_id=updates_ch,
+                    text=comp_caption,
+                    parse_mode="HTML",
+                    reply_markup=markup,
+                    disable_web_page_preview=True,
+                )
+            updates_sent = True
+        except Exception as e:
+            log.warning(f"Completed notice failed for {final_title}: {e}")
+
+    # 4. Log Channel summary
+    mode_lbl = "ᴀᴜᴛᴏ-ᴄᴏᴍᴘʟᴇᴛᴇᴅ" if trigger == "auto" else "ᴍᴀʀᴋᴇᴅ ᴄᴏᴍᴘʟᴇᴛᴇᴅ"
+    main_lbl = "✓ Edited" if main_edited else "— Skipped (no msg_id)"
+    upd_lbl = "✓ Posted" if updates_sent else "— Skipped"
+    await _notify_log(
+        bot,
+        f"<b>✓ ᴍᴀɴʜᴡᴀ {mode_lbl}</b>\n"
+        f"<blockquote>"
+        f"▸ Title: {html.escape(final_title)}\n"
+        f"▸ Final Ch: <code>{html.escape(final_ch)}</code>\n"
+        f"▸ Main Channel: <code>{main_lbl}</code>\n"
+        f"▸ Updates Channel: <code>{upd_lbl}</code>"
+        f"</blockquote>",
+    )
 
 
 def _pad_chapter(ch: str) -> str:

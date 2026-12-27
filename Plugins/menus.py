@@ -23,6 +23,7 @@ from Plugins.scheduler import (
     check_single_ongoing,
     download_cover_bytes,
     download_cover_file,
+    finalize_completed_manga,
     publish_queue_item,
     rescrape_manga_by_id,
 )
@@ -1643,6 +1644,10 @@ async def cb_library_add_ongoing(callback: CallbackQuery, bot: Bot) -> None:
         await callback.answer("Library item not found.", show_alert=True)
         return
 
+    if db.is_completed_status(item.get("manga_status")):
+        await callback.answer("Series is already marked Completed.", show_alert=True)
+        return
+
     existing_ong = await db.ongoing_tracker.find_one({"_id": batch_id})
     if existing_ong and existing_ong.get("status") == "Ongoing":
         await callback.answer("Already tracked in Ongoing.", show_alert=True)
@@ -1758,6 +1763,7 @@ async def cmd_track_ongoing(message: Message) -> None:
     last_ch = manual_ch if manual_ch else str(db_ch_count)
     banner = str((item or {}).get("banner_photo") or "")
 
+    scraped_status = str((item or {}).get("manga_status") or "")
     status_msg = None
     if not manual_ch and db_ch_count == 0:
         status_msg = await message.answer(
@@ -1775,8 +1781,24 @@ async def cmd_track_ongoing(message: Message) -> None:
                     last_ch = str(scraped_ch)
                 if not banner and res.get("official_cover"):
                     banner = str(res["official_cover"]).strip()
+                if res.get("status"):
+                    scraped_status = str(res["status"]).strip()
         except Exception as e:
             log.warning(f"cmd_track_ongoing auto-scrape failed for {manga_id}: {e}")
+
+    if db.is_completed_status(scraped_status):
+        await db.mark_manga_completed(manga_id, final_chapter=last_ch)
+        comp_text = (
+            f"<b>✓ ᴀʟʀᴇᴀᴅʏ ᴄᴏᴍᴘʟᴇᴛᴇᴅ</b>\n"
+            f"<blockquote>▸ ɪᴅ : <code>{html.escape(manga_id)}</code>\n"
+            f"▸ ᴛɪᴛʟᴇ : <code>{html.escape(title)}</code>\n"
+            f"▸ sᴛᴀᴛᴜs : <code>Completed</code> (Not added to Ongoing)</blockquote>"
+        )
+        if status_msg:
+            await status_msg.edit_text(comp_text, parse_mode="HTML")
+        else:
+            await message.answer(comp_text, parse_mode="HTML")
+        return
 
     await db.track_ongoing_manga(
         manga_id=manga_id,
@@ -1990,7 +2012,8 @@ async def cb_ongoing_done(callback: CallbackQuery, bot: Bot) -> None:
         return
     mid = callback.data.split(":", 1)[1]
     await db.mark_manga_completed(mid)
-    await callback.answer("Marked as Completed.")
+    spawn_bg_task(finalize_completed_manga(bot=bot, manga_id=mid, trigger="manual"))
+    await callback.answer("Marked Completed & syncing channels...")
     await cb_ongoing_list(callback, bot)
 
 

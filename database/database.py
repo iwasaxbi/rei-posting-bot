@@ -534,6 +534,25 @@ class Database:
     # ==========================================
     # ◆ ONGOING MANHWA AUTO-UPDATER TRACKER
     # ==========================================
+    @staticmethod
+    def is_completed_status(status: Any) -> bool:
+        val = str(status or "").strip().lower()
+        return val in ("completed", "finished", "complete", "ended", "end") or "completed" in val
+
+    async def find_library_doc(self, manga_id: str) -> Optional[Dict[str, Any]]:
+        """Finds the matching recent_batches doc for m_xxx or legacy cbatch2-xxx IDs."""
+        mid = str(manga_id or "").strip()
+        if not mid:
+            return None
+        candidates = [mid]
+        if mid.startswith("cbatch2-"):
+            stripped = mid.split("cbatch2-", 1)[1]
+            if stripped:
+                candidates.append(stripped)
+        return await self.recent_batches.find_one(
+            {"$or": [{"_id": {"$in": candidates}}, {"manga_id": {"$in": candidates}}]}
+        )
+
     async def track_ongoing_manga(
         self,
         manga_id: str,
@@ -545,7 +564,7 @@ class Database:
         batch_id: str = "",
         banner_photo: str = "",
     ) -> None:
-        is_completed = str(status).strip().lower() in ("completed", "finished", "complete")
+        is_completed = self.is_completed_status(status)
         set_data: Dict[str, Any] = {
             "source": source,
             "manga_link": manga_link.strip().rstrip("/"),
@@ -574,12 +593,31 @@ class Database:
     async def get_ongoing_count(self) -> int:
         return await self.ongoing_tracker.count_documents({"status": "Ongoing"})
 
-    async def mark_manga_completed(self, manga_id: str) -> bool:
+    async def mark_manga_completed(
+        self, manga_id: str, final_chapter: str = ""
+    ) -> bool:
+        """Marks a Manhwa Completed in both ongoing_tracker and recent_batches (Library)."""
+        mid = str(manga_id).strip()
+        now = datetime.now(timezone.utc)
+
+        ong_set: Dict[str, Any] = {"status": "Completed", "updated_at": now}
+        if final_chapter:
+            ong_set["last_chapter"] = str(final_chapter)
         res = await self.ongoing_tracker.update_one(
-            {"_id": str(manga_id)},
-            {"$set": {"status": "Completed", "updated_at": datetime.now(timezone.utc)}},
+            {"_id": mid},
+            {"$set": ong_set},
         )
-        return res.modified_count > 0
+
+        candidates = [mid]
+        if mid.startswith("cbatch2-"):
+            stripped = mid.split("cbatch2-", 1)[1]
+            if stripped:
+                candidates.append(stripped)
+        lib_res = await self.recent_batches.update_many(
+            {"$or": [{"_id": {"$in": candidates}}, {"manga_id": {"$in": candidates}}]},
+            {"$set": {"manga_status": "Completed", "updated_at": now}},
+        )
+        return res.modified_count > 0 or lib_res.modified_count > 0
 
     async def remove_ongoing(self, manga_id: str) -> bool:
         res = await self.ongoing_tracker.delete_one({"_id": str(manga_id)})
