@@ -35,7 +35,7 @@ class Config:
     # ◆ SHARED MONGODB (SYNCED WITH FILESTORE BOT)
     # ==========================================
     DB_URL: str = os.getenv("DB_URL", os.getenv("DATABASE_URI", "")).strip()
-    DB_NAME: str = os.getenv("DB_NAME", "axbi_db").strip()
+    DB_NAME: str = os.getenv("DB_NAME", "rei_posting_bot").strip()
 
     # ==========================================
     # ◆ CHANNELS (ENV FALLBACKS — OVERRIDABLE IN DB)
@@ -45,8 +45,8 @@ class Config:
     DB_CHANNEL_ID: int = _env_int("DB_CHANNEL_ID", _env_int("DUMP_CHANNEL_ID", 0))
     LOG_CHANNEL_ID: int = _env_int("LOG_CHANNEL_ID", 0)
 
-    MAIN_CHANNEL_URL: str = os.getenv("MAIN_CHANNEL_URL", "https://t.me/axbimanhwa").strip()
-    CHANNEL_BRAND_NAME: str = os.getenv("CHANNEL_BRAND_NAME", "MANHWA FLIX").strip()
+    MAIN_CHANNEL_URL: str = os.getenv("MAIN_CHANNEL_URL", "https://t.me/your_channel").strip()
+    CHANNEL_BRAND_NAME: str = os.getenv("CHANNEL_BRAND_NAME", "MANHWA CHANNEL").strip()
 
     # ==========================================
     # ◆ REDIRECTOR & FILESTORE BOT SYNC
@@ -56,7 +56,7 @@ class Config:
         or os.getenv("VERCEL_SHIELD_URL", "").strip().rstrip("/")
     )
     FILESTORE_BOT_USERNAME: str = (
-        os.getenv("FILESTORE_BOT_USERNAME", "AxbiFlixBot").strip().lstrip("@")
+        os.getenv("FILESTORE_BOT_USERNAME", "YourFileStoreBot").strip().lstrip("@")
     )
 
     @classmethod
@@ -122,7 +122,7 @@ class Config:
     MESSAGES = {
         "HOME": (
             "<b>↻ ʀᴇɪ ᴘᴏsᴛɪɴɢ ʙᴏᴛ</b>\n\n"
-            "<blockquote>◆ WELCOME INSANE.AXBI, AUTOMATE YOUR MANHWA QUEUE, "
+            "<blockquote>◆ WELCOME ADMIN, AUTOMATE YOUR MANHWA QUEUE, "
             "CUSTOM BANNERS &amp; 30-DAY SCHEDULING WITH ZERO HEADACHE..</blockquote>"
         ),
         "PRIVATE_LOCK": (
