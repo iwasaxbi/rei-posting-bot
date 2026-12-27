@@ -19,6 +19,7 @@ from database.database import db
 from Plugins.banner_gen import generate_manhwa_banner
 from Plugins.downloading import request_dump_stop
 from Plugins.scheduler import (
+    AUTO_BANNER_VER,
     check_all_ongoing,
     check_single_ongoing,
     download_cover_bytes,
@@ -650,7 +651,11 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
     status = item.get("status") or "Ongoing"
     synopsis = (item.get("synopsis") or "").strip()
     custom_banner = (item.get("custom_banner_file_id") or "").strip()
-    cached_auto_banner = (item.get("auto_banner_file_id") or "").strip()
+    cached_auto_banner = (
+        (item.get("auto_banner_file_id") or "").strip()
+        if int(item.get("auto_banner_ver") or 0) == AUTO_BANNER_VER
+        else ""
+    )
     official_cover = (item.get("official_cover") or "").strip()
     official_cover_raw = (item.get("official_cover_raw") or "").strip()
     source = (item.get("source") or "").strip()
@@ -812,7 +817,12 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
             ):
                 await db.post_queue.update_one(
                     {"_id": item["_id"]},
-                    {"$set": {"auto_banner_file_id": sent_msg.photo[-1].file_id}},
+                    {
+                        "$set": {
+                            "auto_banner_file_id": sent_msg.photo[-1].file_id,
+                            "auto_banner_ver": AUTO_BANNER_VER,
+                        }
+                    },
                 )
         else:
             reason_line = (
@@ -1119,7 +1129,12 @@ async def msg_queue_receive_url(message: Message, state: FSMContext, bot: Bot) -
         ):
             await db.post_queue.update_one(
                 {"_id": item["_id"]},
-                {"$set": {"auto_banner_file_id": sent_msg.photo[-1].file_id}},
+                {
+                    "$set": {
+                        "auto_banner_file_id": sent_msg.photo[-1].file_id,
+                        "auto_banner_ver": AUTO_BANNER_VER,
+                    }
+                },
             )
 
         try:

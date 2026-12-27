@@ -34,6 +34,7 @@ from Plugins.ui_helper import (
 log = LOGGER(__name__)
 
 IST = timezone(timedelta(hours=5, minutes=30))
+AUTO_BANNER_VER = 3  # Bump whenever banner_gen.py styles change to auto-invalidate stale caches
 
 # Engine task handles & locks
 _engine_tasks: List[asyncio.Task] = []
@@ -213,7 +214,11 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
     redir = await db.get_redirect_base_url()
     markup = kb_read_now(start_param, redirect_override=redir)
     custom_banner = item.get("custom_banner_file_id") or ""
-    cached_auto_banner = item.get("auto_banner_file_id") or ""
+    cached_auto_banner = (
+        (item.get("auto_banner_file_id") or "")
+        if int(item.get("auto_banner_ver") or 0) == AUTO_BANNER_VER
+        else ""
+    )
     official_cover = item.get("official_cover") or ""
     official_cover_raw = item.get("official_cover_raw") or ""
     source = item.get("source") or ""
@@ -351,19 +356,21 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
 
     await _notify_log(
         bot,
-        f"<b>▶ ᴘᴜʙʟɪsʜᴇᴅ ᴛᴏ ᴍᴀɪɴ ᴄʜᴀɴɴᴇʟ</b>\n"
-        f"<blockquote>▸ Title: {html.escape(title)}\n▸ ID: <code>{html.escape(manga_id)}</code></blockquote>",
+        f"<b>▶ ʀᴇɪ — ᴘᴜʙʟɪsʜᴇᴅ ᴛᴏ ᴍᴀɪɴ ᴄʜᴀɴɴᴇʟ</b>\n"
+        f"<blockquote>▸ All set, Boss. <b>{html.escape(title)}</b> is now live.\n"
+        f"▸ ID: <code>{html.escape(manga_id)}</code></blockquote>",
     )
 
     stats = await db.get_queue_stock_stats()
-    if stats["ready_with_banner"] <= 2:
+    total_ready = stats["ready_with_banner"] + stats["ready_without_banner"]
+    if total_ready <= 2:
         await _notify_log(
             bot,
-            f"<b>✦ ʟᴏᴡ ǫᴜᴇᴜᴇ sᴛᴏᴄᴋ ᴀʟᴇʀᴛ</b>\n"
-            f"<blockquote>▸ Banner-Ready Stock: <code>{stats['ready_with_banner']}</code>\n"
-            f"▸ Waiting for Banner: <code>{stats['ready_without_banner']}</code>\n"
+            f"<b>✦ ʀᴇɪ — ʟᴏᴡ ǫᴜᴇᴜᴇ sᴛᴏᴄᴋ ᴀʟᴇʀᴛ</b>\n"
+            f"<blockquote>▸ Heads up, Boss. Ready stock is running low.\n"
+            f"▸ Ready to Post: <code>{total_ready}</code> (Custom Banner: <code>{stats['ready_with_banner']}</code>)\n"
             f"▸ Dumping PDFs: <code>{stats['dumping']}</code>\n"
-            f"▸ Add Custom Banners in /queue to keep autopilot running smoothly.</blockquote>",
+            f"▸ Auto HD banners are active — add new titles to keep autopilot smooth.</blockquote>",
         )
     return True
 
@@ -454,16 +461,16 @@ async def _pdf_dumper_loop(bot: Bot) -> None:
                         f"Total: {len(all_msg_ids)} | New: {len(newly_uploaded)}"
                     )
                     banner_note = (
-                        "✓ Custom Banner Already Set"
+                        "Custom Banner attached"
                         if item.get("custom_banner_file_id")
-                        else "▸ Action: Set Custom Banner in /queue"
+                        else "Auto HD Editorial Banner ready (optional Custom Banner in /queue)"
                     )
                     await _notify_log(
                         bot,
-                        f"<b>✓ ᴘᴅғ ᴅᴜᴍᴘ ʀᴇᴀᴅʏ</b>\n"
-                        f"<blockquote>▸ Title: {html.escape(res['title'])}\n"
+                        f"<b>✓ ʀᴇɪ — ᴘᴅғ ᴅᴜᴍᴘ ʀᴇᴀᴅʏ</b>\n"
+                        f"<blockquote>▸ Done, Boss. <b>{html.escape(res['title'])}</b> is queued and ready.\n"
                         f"▸ Chapters Dumped: <code>{len(all_msg_ids)}</code>\n"
-                        f"▸ {banner_note}</blockquote>",
+                        f"▸ Banner: {banner_note}</blockquote>",
                     )
                 else:
                     log.warning(f"No chapters dumped for {res['title']} ({manga_id}).")
