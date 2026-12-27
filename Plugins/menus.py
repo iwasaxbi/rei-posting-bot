@@ -59,6 +59,7 @@ router = Router(name="menus_router")
 
 _URL_RE = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _timeout_tasks: Dict[int, asyncio.Task] = {}
+_VIEW_ONLY_ALERT = "✕ View-Only Mode — Only authorized admins can use this action."
 
 
 # ============================================================
@@ -261,20 +262,27 @@ async def _render_settings(
     chat_id: int,
     message_id: Optional[int] = None,
 ) -> None:
-    main_ch = await db.get_main_channel()
-    upd_ch = await db.get_updates_channel()
-    db_ch = await db.get_db_channel()
-    log_ch = await db.get_log_channel()
-    redir = await db.get_redirect_base_url()
+    if db.is_admin(user_id):
+        main_ch = await db.get_main_channel() or "NOT SET"
+        upd_ch = await db.get_updates_channel() or "NOT SET"
+        db_ch = await db.get_db_channel() or "NOT SET"
+        log_ch = await db.get_log_channel() or "OWNER DM"
+        redir = html.escape(await db.get_redirect_base_url() or "DIRECT FILESTORE")
+    else:
+        main_ch = "HIDDEN (ADMIN ONLY)"
+        upd_ch = "HIDDEN (ADMIN ONLY)"
+        db_ch = "HIDDEN (ADMIN ONLY)"
+        log_ch = "HIDDEN (ADMIN ONLY)"
+        redir = "HIDDEN (ADMIN ONLY)"
 
     text = (
         f"<b>✦ sᴇᴛᴛɪɴɢs &amp; ᴄʜᴀɴɴᴇʟs</b>\n\n"
         f"<blockquote>"
-        f"▸ ᴍᴀɪɴ ᴄʜᴀɴɴᴇʟ : <code>{main_ch or 'NOT SET'}</code>\n"
-        f"▸ ᴜᴘᴅᴀᴛᴇs ᴄʜᴀɴɴᴇʟ : <code>{upd_ch or 'NOT SET'}</code>\n"
-        f"▸ ᴘʀɪᴠᴀᴛᴇ ᴅʙ ᴄʜᴀɴɴᴇʟ : <code>{db_ch or 'NOT SET'}</code>\n"
-        f"▸ ʟᴏɢ ᴄʜᴀɴɴᴇʟ : <code>{log_ch or 'OWNER DM'}</code>\n"
-        f"▸ ʀᴇᴅɪʀᴇᴄᴛ ᴜʀʟ : <code>{html.escape(redir or 'DIRECT FILESTORE')}</code>"
+        f"▸ ᴍᴀɪɴ ᴄʜᴀɴɴᴇʟ : <code>{main_ch}</code>\n"
+        f"▸ ᴜᴘᴅᴀᴛᴇs ᴄʜᴀɴɴᴇʟ : <code>{upd_ch}</code>\n"
+        f"▸ ᴘʀɪᴠᴀᴛᴇ ᴅʙ ᴄʜᴀɴɴᴇʟ : <code>{db_ch}</code>\n"
+        f"▸ ʟᴏɢ ᴄʜᴀɴɴᴇʟ : <code>{log_ch}</code>\n"
+        f"▸ ʀᴇᴅɪʀᴇᴄᴛ ᴜʀʟ : <code>{redir}</code>"
         f"</blockquote>\n\n"
         f"<i>Tap any button below to update channels, redirector, or photo pools.</i>"
     )
@@ -323,8 +331,7 @@ async def _render_photo_pools(
 # ============================================================
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext, bot: Bot) -> None:
-    if not message.from_user or not db.is_admin(message.from_user.id):
-        await message.answer(Config.MESSAGES["PRIVATE_LOCK"])
+    if not message.from_user:
         return
 
     _cancel_timeout(message.from_user.id)
@@ -344,9 +351,6 @@ async def cb_noop(callback: CallbackQuery) -> None:
 
 @router.callback_query(F.data == "home")
 async def cb_home(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
-    if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
-        return
     await callback.answer()
     _cancel_timeout(callback.from_user.id)
     await state.clear()
@@ -364,7 +368,7 @@ async def cb_home(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
 @router.callback_query(F.data == "add_manhwa")
 async def cb_add_manhwa(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
     db_ch = await db.get_db_channel()
@@ -476,9 +480,6 @@ async def msg_add_manhwa_urls(message: Message, state: FSMContext, bot: Bot) -> 
 # ============================================================
 @router.callback_query(F.data.startswith("queue:"))
 async def cb_queue_list(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
-    if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
-        return
     await callback.answer()
     _cancel_timeout(callback.from_user.id)
     await state.clear()
@@ -494,10 +495,6 @@ async def cb_queue_list(callback: CallbackQuery, state: FSMContext, bot: Bot) ->
 
 @router.callback_query(F.data.startswith("qcard:"))
 async def cb_queue_card(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
-    if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
-        return
-
     _, doc_id, page_str = callback.data.split(":")
     page = int(page_str)
     item = await db.get_queue_item(doc_id)
@@ -530,7 +527,7 @@ async def cb_queue_card(callback: CallbackQuery, state: FSMContext, bot: Bot) ->
 @router.callback_query(F.data.startswith("qbanner:"))
 async def cb_set_custom_banner(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     await callback.answer()
     _, doc_id, page_str = callback.data.split(":")
@@ -605,7 +602,7 @@ async def msg_receive_custom_banner(message: Message, state: FSMContext, bot: Bo
 @router.callback_query(F.data.startswith("qprev:"))
 async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
     _, doc_id, _ = callback.data.split(":")
@@ -918,7 +915,7 @@ class QueueUrlStates(StatesGroup):
 @router.callback_query(F.data.startswith("qurl:"))
 async def cb_queue_attach_url(callback: CallbackQuery, state: FSMContext) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
     doc_id = callback.data.split(":", 1)[1].strip()
@@ -1109,7 +1106,7 @@ async def msg_queue_receive_url(message: Message, state: FSMContext, bot: Bot) -
 @router.callback_query(F.data.startswith("qpost:"))
 async def cb_queue_post_now(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
     _, doc_id, page_str = callback.data.split(":")
@@ -1136,7 +1133,7 @@ async def cb_queue_post_now(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data.startswith("qdel:"))
 async def cb_queue_delete(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     _, doc_id, page_str = callback.data.split(":")
     await db.remove_from_queue(doc_id)
@@ -1150,9 +1147,6 @@ async def cb_queue_delete(callback: CallbackQuery, bot: Bot) -> None:
 # ============================================================
 @router.callback_query(F.data == "scheduler")
 async def cb_scheduler(callback: CallbackQuery, bot: Bot) -> None:
-    if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
-        return
     await callback.answer()
     await _render_scheduler(bot, callback.from_user.id, callback.message.chat.id, callback.message.message_id)
 
@@ -1160,7 +1154,7 @@ async def cb_scheduler(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data == "sched_toggle")
 async def cb_sched_toggle(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
     paused = await db.is_scheduler_paused()
@@ -1179,7 +1173,7 @@ async def cb_sched_toggle(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data == "slot_add")
 async def cb_slot_add(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     await callback.answer()
     text = (
@@ -1201,7 +1195,7 @@ async def cb_slot_add(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data.startswith("slot_h:"))
 async def cb_slot_hour(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     await callback.answer()
     hour = int(callback.data.split(":")[1])
@@ -1224,7 +1218,7 @@ async def cb_slot_hour(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data.startswith("slot_m:"))
 async def cb_slot_minute(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     await callback.answer()
     _, h_str, minute = callback.data.split(":")
@@ -1248,7 +1242,7 @@ async def cb_slot_minute(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data.startswith("slot_save:"))
 async def cb_slot_save(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     _, h_str, minute, ampm = callback.data.split(":")
     slot = f"{int(h_str)}:{minute} {ampm}"
@@ -1260,7 +1254,7 @@ async def cb_slot_save(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data == "slot_rm_menu")
 async def cb_slot_rm_menu(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     slots = await db.get_post_times()
     if len(slots) <= 1:
@@ -1286,7 +1280,7 @@ async def cb_slot_rm_menu(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data.startswith("slot_del:"))
 async def cb_slot_del(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     slot = callback.data.split(":", 1)[1]
     await db.remove_post_time(slot)
@@ -1299,9 +1293,6 @@ async def cb_slot_del(callback: CallbackQuery, bot: Bot) -> None:
 # ============================================================
 @router.callback_query(F.data.startswith("lib:"))
 async def cb_library_list(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
-    if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
-        return
     await callback.answer()
     _cancel_timeout(callback.from_user.id)
     await state.clear()
@@ -1317,10 +1308,6 @@ async def cb_library_list(callback: CallbackQuery, state: FSMContext, bot: Bot) 
 
 @router.callback_query(F.data.startswith("lcard:"))
 async def cb_library_card(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
-    if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
-        return
-
     payload = callback.data[len("lcard:"):]
     batch_id, page_str = payload.rsplit(":", 1)
     page = int(page_str)
@@ -1360,7 +1347,7 @@ async def cb_library_card(callback: CallbackQuery, state: FSMContext, bot: Bot) 
 @router.callback_query(F.data.startswith("lbanner:"))
 async def cb_library_banner(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     await callback.answer()
     payload = callback.data[len("lbanner:"):]
@@ -1436,7 +1423,7 @@ async def msg_receive_library_banner(message: Message, state: FSMContext, bot: B
 @router.callback_query(F.data.startswith("lrescrape:"))
 async def cb_library_rescrape_hd(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
     payload = callback.data[len("lrescrape:"):]
@@ -1466,7 +1453,7 @@ async def cb_library_rescrape_hd(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data.startswith("lqueue:"))
 async def cb_library_send_to_queue(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
     payload = callback.data[len("lqueue:"):]
@@ -1527,7 +1514,7 @@ async def cb_library_send_to_queue(callback: CallbackQuery, state: FSMContext, b
 @router.callback_query(F.data == "lib_search")
 async def cb_library_search(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     await callback.answer()
     await state.set_state(BotStates.waiting_library_search)
@@ -1616,7 +1603,7 @@ async def msg_library_search(message: Message, state: FSMContext, bot: Bot) -> N
 @router.callback_query(F.data.startswith("longoing:"))
 async def cb_library_add_ongoing(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
     payload = callback.data[len("longoing:"):]
@@ -1665,7 +1652,7 @@ async def cb_library_add_ongoing(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data.startswith("ldel:"))
 async def cb_library_delete(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
     payload = callback.data[len("ldel:"):]
@@ -1938,9 +1925,6 @@ async def cmd_banner_preview(message: Message, bot: Bot) -> None:
 # ============================================================
 @router.callback_query(F.data == "ongoing")
 async def cb_ongoing_list(callback: CallbackQuery, bot: Bot) -> None:
-    if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
-        return
     await callback.answer()
     items = await db.get_all_ongoing()
     text = (
@@ -1963,7 +1947,7 @@ async def cb_ongoing_list(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data == "ongoing_check_all")
 async def cb_ongoing_check_all(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     await callback.answer("Checking all ongoing Manhwas in background...")
     spawn_bg_task(check_all_ongoing(bot))
@@ -1971,9 +1955,6 @@ async def cb_ongoing_check_all(callback: CallbackQuery, bot: Bot) -> None:
 
 @router.callback_query(F.data.startswith("ocard:"))
 async def cb_ongoing_card(callback: CallbackQuery, bot: Bot) -> None:
-    if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
-        return
     mid = callback.data.split(":", 1)[1]
     doc = await db.ongoing_tracker.find_one({"_id": mid})
     if not doc:
@@ -2003,7 +1984,7 @@ async def cb_ongoing_card(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data.startswith("ocheck:"))
 async def cb_ongoing_check_one(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     mid = callback.data.split(":", 1)[1]
     await callback.answer("Checking for new chapters in background...")
@@ -2013,7 +1994,7 @@ async def cb_ongoing_check_one(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data.startswith("odone:"))
 async def cb_ongoing_done(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     mid = callback.data.split(":", 1)[1]
     await db.mark_manga_completed(mid)
@@ -2024,7 +2005,7 @@ async def cb_ongoing_done(callback: CallbackQuery, bot: Bot) -> None:
 @router.callback_query(F.data.startswith("odel:"))
 async def cb_ongoing_del(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     mid = callback.data.split(":", 1)[1]
     await db.remove_ongoing(mid)
@@ -2037,9 +2018,6 @@ async def cb_ongoing_del(callback: CallbackQuery, bot: Bot) -> None:
 # ============================================================
 @router.callback_query(F.data == "settings")
 async def cb_settings(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
-    if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
-        return
     await callback.answer()
     _cancel_timeout(callback.from_user.id)
     await state.clear()
@@ -2049,7 +2027,7 @@ async def cb_settings(callback: CallbackQuery, state: FSMContext, bot: Bot) -> N
 @router.callback_query(F.data.startswith("set_ch:"))
 async def cb_set_channel(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     await callback.answer()
     kind = callback.data.split(":", 1)[1]
@@ -2153,7 +2131,7 @@ async def msg_receive_channel_uid(message: Message, state: FSMContext, bot: Bot)
 @router.callback_query(F.data == "set_redirect")
 async def cb_set_redirect(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     await callback.answer()
     await state.set_state(BotStates.waiting_redirect_url)
@@ -2211,9 +2189,6 @@ async def msg_receive_redirect_url(message: Message, state: FSMContext, bot: Bot
 
 @router.callback_query(F.data == "photo_pools")
 async def cb_photo_pools(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
-    if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
-        return
     await callback.answer()
     _cancel_timeout(callback.from_user.id)
     await state.clear()
@@ -2223,7 +2198,7 @@ async def cb_photo_pools(callback: CallbackQuery, state: FSMContext, bot: Bot) -
 @router.callback_query(F.data.startswith("pool_add:"))
 async def cb_pool_add(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     await callback.answer()
     cat = callback.data.split(":", 1)[1].upper()
@@ -2288,7 +2263,7 @@ async def msg_receive_pool_photo(message: Message, state: FSMContext, bot: Bot) 
 @router.callback_query(F.data.startswith("pool_clr:"))
 async def cb_pool_clear(callback: CallbackQuery, bot: Bot) -> None:
     if not db.is_admin(callback.from_user.id):
-        await callback.answer("Authorized admins only.", show_alert=True)
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
     cat = callback.data.split(":", 1)[1].upper()
     await db.clear_pool_photos(cat)
