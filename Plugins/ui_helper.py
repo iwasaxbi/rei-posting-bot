@@ -655,3 +655,77 @@ def format_library_card(item: Dict[str, Any]) -> str:
         f"</blockquote>\n\n"
         f"<i>Update banner, upgrade chapters to HD with ↻ ʀᴇsᴄʀᴀᴘᴇ ʜᴅ, or re-add unposted stock to Queue.</i>"
     )
+
+
+# ============================================================
+# ◆ SMART SCOUT ENGINE — LOG CHANNEL CARDS & 2-STEP BUTTONS
+# ============================================================
+def format_scout_card(data: Dict[str, Any]) -> str:
+    """Formats a Rei (F.R.I.D.A.Y.) Log Channel Scout Discovery card."""
+    clean_title, clean_syn = censor_caption_fields(
+        data.get("title") or "Untitled",
+        data.get("synopsis") or "",
+    )
+    safe_title = escape_no_link(clean_title or "Untitled")
+    source = html.escape(str(data.get("source") or "unknown"))
+    status = html.escape(str(data.get("status") or "Ongoing"))
+    mode_label = "ᴄᴏᴍᴘʟᴇᴛᴇᴅ" if str(data.get("mode", "")).lower() == "completed" else "ᴛʀᴇɴᴅɪɴɢ"
+
+    chapters = int(data.get("chapters_count") or 0)
+    est_gb = round((chapters * 12) / 1024, 2)
+    heavy_tag = "  <b>⚠ ʜᴇᴀᴠʏ</b>" if chapters >= 120 else ""
+
+    raw_syn = (clean_syn or "No synopsis available.").strip()
+    if len(raw_syn) > 280:
+        raw_syn = raw_syn[:277].rstrip() + "..."
+    safe_syn = html.escape(raw_syn)
+
+    return (
+        f"<b>✦ ʀᴇɪ sᴄᴏᴜᴛ — {mode_label}</b>\n\n"
+        f"<blockquote>"
+        f"<b>◆ ᴛɪᴛʟᴇ :</b> {safe_title}\n"
+        f"<b>▸ sᴏᴜʀᴄᴇ :</b> <code>{source}</code>\n"
+        f"<b>▸ sᴛᴀᴛᴜs :</b> <code>{status}</code>\n"
+        f"<b>▸ ᴄʜᴀᴘᴛᴇʀs :</b> <code>{chapters}</code> <i>(~{est_gb} GB est.)</i>{heavy_tag}\n\n"
+        f"<b>▸ sʏɴᴏᴘsɪs :</b>\n"
+        f"<i>{safe_syn}</i>"
+        f"</blockquote>"
+    )
+
+
+def kb_scout_card(
+    scout_id: str,
+    source_url: str = "",
+    stage: str = "default",
+    manga_id: str = "",
+) -> InlineKeyboardMarkup:
+    """
+    2-step inline confirmation keyboard for Scout cards (64-byte callback safe).
+    stage: "default" | "confirm_add" | "added" | "skipped"
+    """
+    rows: List[List[InlineKeyboardButton]] = []
+
+    if stage == "confirm_add":
+        rows.append(
+            [
+                styled_btn("✓ ᴄᴏɴғɪʀᴍ ᴀᴅᴅ", callback_data=f"sc_confirm:{scout_id}", style="success"),
+                styled_btn("✕ ᴄᴀɴᴄᴇʟ", callback_data=f"sc_cancel:{scout_id}", style="danger"),
+            ]
+        )
+    elif stage == "added":
+        label = f"✓ ǫᴜᴇᴜᴇᴅ ({manga_id})" if manga_id else "✓ ǫᴜᴇᴜᴇᴅ"
+        rows.append([styled_btn(label, callback_data="noop", style="success")])
+    elif stage == "skipped":
+        rows.append([styled_btn("✕ sᴋɪᴘᴘᴇᴅ (30ᴅ ᴄᴏᴏʟᴅᴏᴡɴ)", callback_data="noop", style="danger")])
+    else:
+        rows.append(
+            [
+                styled_btn("＋ ᴀᴅᴅ ᴛᴏ ǫᴜᴇᴜᴇ", callback_data=f"sc_add:{scout_id}", style="primary"),
+                styled_btn("✕ sᴋɪᴘ", callback_data=f"sc_skip:{scout_id}", style="danger"),
+            ]
+        )
+
+    if source_url and source_url.startswith(("http://", "https://")):
+        rows.append([styled_btn("◈ ᴏᴘᴇɴ sᴏᴜʀᴄᴇ", url=source_url)])
+
+    return InlineKeyboardMarkup(inline_keyboard=rows)

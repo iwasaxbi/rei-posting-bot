@@ -388,6 +388,50 @@ class Hentai20Scraper:
 
         return images
 
+    async def scrape_listing_urls(
+        self, mode: str = "trending", limit: int = 20
+    ) -> List[str]:
+        """Fetches top Trending or Completed Manhwa URLs from Hentai20 listing pages."""
+        mode_key = (mode or "trending").strip().lower()
+        if mode_key == "completed":
+            candidate_pages = [
+                f"{self.BASE_URL}/manga/?status=completed&order=popular",
+                f"{self.BASE_URL}/manga/?status=completed",
+            ]
+        else:
+            candidate_pages = [
+                f"{self.BASE_URL}/manga/?order=popular",
+                f"{self.BASE_URL}/manga/?order=update",
+            ]
+
+        urls: List[str] = []
+        seen: set[str] = set()
+
+        for page_url in candidate_pages:
+            html_text = await self._get_html(page_url)
+            if not html_text:
+                continue
+            soup = BeautifulSoup(html_text, "html.parser")
+            for a_tag in soup.select("div.bsx a[href], div.listupd a[href], a[href*='/manga/']"):
+                href = urljoin(self.BASE_URL, (a_tag.get("href") or "").strip())
+                parsed = urlparse(href)
+                parts = [p for p in parsed.path.split("/") if p]
+                # Keep only direct /manga/<slug> pages (skip listing root, queries, and chapters)
+                if len(parts) != 2 or parts[0].lower() != "manga":
+                    continue
+                if "chapter" in parts[1].lower():
+                    continue
+                clean_url = f"{self.BASE_URL}/manga/{parts[1]}/"
+                if clean_url not in seen:
+                    seen.add(clean_url)
+                    urls.append(clean_url)
+                    if len(urls) >= limit:
+                        return urls
+            if urls:
+                break
+
+        return urls
+
 
 # ==========================================
 # ◆ HENTAI18 SCRAPER (AUDITED & HARDENED)
@@ -948,6 +992,57 @@ class Manhwa18Scraper:
 
         return list(dict.fromkeys(pages))
 
+    async def scrape_listing_urls(
+        self, mode: str = "trending", limit: int = 20
+    ) -> List[str]:
+        """Fetches top Trending or Completed Manhwa URLs from Manhwa18 Inertia listings."""
+        mode_key = (mode or "trending").strip().lower()
+        if mode_key == "completed":
+            candidate_pages = [
+                f"{self.BASE_URL}/manga-list?status=1&sort=views",
+                f"{self.BASE_URL}/manga-list?status=1",
+            ]
+        else:
+            candidate_pages = [
+                f"{self.BASE_URL}/manga-list?sort=views",
+                f"{self.BASE_URL}/manga-list",
+            ]
+
+        urls: List[str] = []
+        seen: set[str] = set()
+
+        for page_url in candidate_pages:
+            props = await self._get_inertia_props(page_url)
+            if not props or not isinstance(props, dict):
+                continue
+
+            raw_items: List[Any] = []
+            for key in ("mangas", "popularMangas", "latestMangas", "data"):
+                val = props.get(key)
+                if isinstance(val, list):
+                    raw_items = val
+                    break
+                if isinstance(val, dict) and isinstance(val.get("data"), list):
+                    raw_items = val["data"]
+                    break
+
+            for item in raw_items:
+                if not isinstance(item, dict):
+                    continue
+                slug = (item.get("slug") or "").strip().strip("/")
+                if not slug:
+                    continue
+                clean_url = f"{self.BASE_URL}/manga/{slug}"
+                if clean_url not in seen:
+                    seen.add(clean_url)
+                    urls.append(clean_url)
+                    if len(urls) >= limit:
+                        return urls
+            if urls:
+                break
+
+        return urls
+
 
 # ==========================================
 # ◆ UNIFIED SCRAPER ROUTER
@@ -996,4 +1091,19 @@ async def scrape_chapter_images(source: str, chapter_url: str) -> List[str]:
             return await scraper.get_chapter_images(chapter_url)
     except Exception as e:
         log.error(f"scrape_chapter_images error ({chapter_url}): {e}", exc_info=True)
+        return []
+
+
+async def scrape_listing_urls(
+    source: str, mode: str = "trending", limit: int = 20
+) -> List[str]:
+    """Top-level entry point to fetch Trending or Completed listing URLs for Smart Scout."""
+    scraper_cls = SCRAPER_REGISTRY.get(source)
+    if not scraper_cls or not hasattr(scraper_cls, "scrape_listing_urls"):
+        return []
+    try:
+        async with scraper_cls() as scraper:
+            return await scraper.scrape_listing_urls(mode=mode, limit=limit)
+    except Exception as e:
+        log.error(f"scrape_listing_urls error ({source}/{mode}): {e}", exc_info=True)
         return []

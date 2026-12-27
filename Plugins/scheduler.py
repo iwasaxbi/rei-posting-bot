@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import gc
 import html
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -24,22 +25,28 @@ from Plugins.downloading import (
     request_dump_stop,
     reset_dump_stop,
 )
-from Plugins.scraper import chapter_sort_key, scrape_manga_url
+from Plugins.scraper import chapter_sort_key, scrape_listing_urls, scrape_manga_url
 from Plugins.ui_helper import (
     format_main_post_caption,
+    format_scout_card,
     format_update_post_caption,
     kb_read_now,
+    kb_scout_card,
 )
 
 log = LOGGER(__name__)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 AUTO_BANNER_VER = 3  # Bump whenever banner_gen.py styles change to auto-invalidate stale caches
+DAILY_SOFT_CHAPTER_CAP = 250  # Safe daily dump cap for 1 GiB RAM & 100 GB/month bandwidth
+SCOUT_MIN_CHAPTERS = 10       # Filter out short promos / oneshots
+SCOUT_STOCK_SKIP_THRESHOLD = 6
 
 # Engine task handles & locks
 _engine_tasks: List[asyncio.Task] = []
 _dump_lock = asyncio.Lock()
 _ongoing_lock = asyncio.Lock()
+_scout_lock = asyncio.Lock()
 
 
 def _convert_cover_to_jpeg(raw_bytes: bytes) -> Optional[bytes]:
@@ -381,8 +388,25 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
 async def _pdf_dumper_loop(bot: Bot) -> None:
     """Continuously dumps pending queued Manhwas into the Private DB Channel."""
     log.info("Engine 1A (Background PDF Dumper) started.")
+    cap_notified_date = ""
     while True:
         try:
+            # Daily Soft Chapter Cap (protects 1 GiB RAM & 100 GB/month bandwidth)
+            dumped_today = await db.get_daily_dumped_chapters()
+            if dumped_today >= DAILY_SOFT_CHAPTER_CAP:
+                today_key = datetime.now(IST).strftime("%Y-%m-%d")
+                if cap_notified_date != today_key:
+                    cap_notified_date = today_key
+                    await _notify_log(
+                        bot,
+                        f"<b>⏸ ʀᴇɪ — ᴅᴀɪʟʏ ʙᴀɴᴅᴡɪᴅᴛʜ ᴄᴀᴘ ʀᴇᴀᴄʜᴇᴅ</b>\n"
+                        f"<blockquote>▸ Boss, we've dumped <code>{dumped_today}</code> chapters today "
+                        f"(safe cap: <code>{DAILY_SOFT_CHAPTER_CAP}</code>).\n"
+                        f"▸ Pausing background dumps until midnight IST to protect VPS RAM & Telegram limits.</blockquote>",
+                    )
+                await asyncio.sleep(600)
+                continue
+
             item = await db.get_next_pending_dump()
             if not item:
                 await asyncio.sleep(15)
@@ -422,6 +446,9 @@ async def _pdf_dumper_loop(bot: Bot) -> None:
                     manga_data=res,
                     db_channel_id=db_ch,
                 )
+                if newly_uploaded:
+                    await db.increment_daily_dumped_chapters(len(newly_uploaded))
+                gc.collect()
 
                 # Never mark partially dumped manga as ready if Clear Queue interrupted it
                 if is_dump_stopped():
@@ -1062,17 +1089,180 @@ async def rescrape_manga_by_id(
 
 
 # ============================================================
+# ◆ ENGINE 3: SMART SCOUT DISCOVERY (LOG CHANNEL CARDS)
+# ============================================================
+async def run_scout_discovery(
+    bot: Bot,
+    mode: str = "trending",
+    limit: int = 5,
+    trigger: str = "manual",
+) -> int:
+    """
+    Scans Hentai20 & Manhwa18 for fresh Trending/Completed titles (10+ chapters),
+    filters through the 4-layer shield, and posts Official Cover cards to Log Channel.
+    """
+    target_ch = await db.get_log_channel() or Config.OWNER_ID
+    if not target_ch:
+        return 0
+
+    mode_key = "completed" if str(mode or "").strip().lower() == "completed" else "trending"
+    sent_count = 0
+
+    async with _scout_lock:
+        try:
+            h20_urls, m18_urls = await asyncio.gather(
+                scrape_listing_urls("hentai20", mode=mode_key, limit=15),
+                scrape_listing_urls("manhwa18", mode=mode_key, limit=15),
+                return_exceptions=True,
+            )
+            list_a = h20_urls if isinstance(h20_urls, list) else []
+            list_b = m18_urls if isinstance(m18_urls, list) else []
+
+            # Interleave both sources for variety
+            candidate_urls: List[str] = []
+            max_len = max(len(list_a), len(list_b))
+            for i in range(max_len):
+                if i < len(list_a):
+                    candidate_urls.append(list_a[i])
+                if i < len(list_b):
+                    candidate_urls.append(list_b[i])
+
+            approved_cards: List[Dict[str, Any]] = []
+            for url in candidate_urls:
+                if len(approved_cards) >= limit:
+                    break
+                if not await db.is_scout_eligible(url):
+                    continue
+
+                res = await scrape_manga_url(url)
+                if not res.get("ok"):
+                    continue
+
+                ch_count = len(res.get("chapters") or [])
+                if ch_count < SCOUT_MIN_CHAPTERS:
+                    continue
+
+                card_data = {
+                    "manga_link": res.get("url") or url,
+                    "title": res.get("title") or "Untitled",
+                    "source": res.get("source") or "unknown",
+                    "status": res.get("status") or "Ongoing",
+                    "chapters_count": ch_count,
+                    "official_cover": res.get("official_cover") or "",
+                    "synopsis": res.get("synopsis") or "",
+                    "mode": mode_key,
+                }
+                scout_id = await db.save_scout_candidate(card_data)
+                card_data["scout_id"] = scout_id
+                approved_cards.append(card_data)
+                await asyncio.sleep(1.0)
+
+            if not approved_cards:
+                if trigger == "manual":
+                    await _notify_log(
+                        bot,
+                        f"<b>✦ ʀᴇɪ — sᴄᴏᴜᴛ ʀᴇᴘᴏʀᴛ</b>\n"
+                        f"<blockquote>▸ Boss, I scanned both sources for <code>{mode_key}</code> titles, "
+                        f"but no fresh {SCOUT_MIN_CHAPTERS}+ chapter Manhwas passed the duplicate shield.</blockquote>",
+                    )
+                return 0
+
+            stats = await db.get_queue_stock_stats()
+            ready_stock = stats["ready_with_banner"] + stats["ready_without_banner"]
+            greeting = "Good morning, Boss." if trigger == "auto" else "Scout scan complete, Boss."
+            await _notify_log(
+                bot,
+                f"<b>✦ ʀᴇɪ — sᴄᴏᴜᴛ ʀᴇᴘᴏʀᴛ ({mode_key.upper()})</b>\n"
+                f"<blockquote>▸ {greeting} Current ready stock: <code>{ready_stock}</code>.\n"
+                f"▸ Filtered <code>{len(approved_cards)}</code> high-potential titles below.\n"
+                f"▸ Tap <b>＋ ᴀᴅᴅ ᴛᴏ ǫᴜᴇᴜᴇ</b> on any card to queue it for background dumping.</blockquote>",
+            )
+            await asyncio.sleep(1.5)
+
+            for card in approved_cards:
+                caption = format_scout_card(card)
+                markup = kb_scout_card(
+                    scout_id=card["scout_id"],
+                    source_url=card["manga_link"],
+                    stage="default",
+                )
+                cover_file = None
+                if card.get("official_cover"):
+                    cover_file = await download_cover_file(
+                        card["official_cover"], source=card.get("source", "")
+                    )
+
+                try:
+                    if cover_file:
+                        await bot.send_photo(
+                            chat_id=target_ch,
+                            photo=cover_file,
+                            caption=caption,
+                            parse_mode="HTML",
+                            reply_markup=markup,
+                        )
+                    else:
+                        await bot.send_message(
+                            chat_id=target_ch,
+                            text=caption,
+                            parse_mode="HTML",
+                            reply_markup=markup,
+                            disable_web_page_preview=True,
+                        )
+                    sent_count += 1
+                except TelegramRetryAfter as e:
+                    await asyncio.sleep(int(e.retry_after) + 2)
+                except Exception as e:
+                    log.warning(f"Failed to send scout card for {card['title']}: {e}")
+
+                await asyncio.sleep(3.0)
+
+        except Exception as e:
+            log.error(f"run_scout_discovery error: {e}", exc_info=True)
+        finally:
+            gc.collect()
+
+    return sent_count
+
+
+async def _daily_scout_loop(bot: Bot) -> None:
+    """Auto-runs Smart Scout once daily at 10:00 AM IST if ready stock is below 6."""
+    log.info("Engine 3 (Daily 10:00 AM IST Smart Scout) started.")
+    while True:
+        try:
+            now_ist = datetime.now(IST)
+            today_key = now_ist.strftime("%Y-%m-%d")
+            if now_ist.hour == 10 and now_ist.minute < 10:
+                last_scout = str(await db.get_config("last_scout_date", "") or "")
+                if last_scout != today_key:
+                    await db.set_config("last_scout_date", today_key)
+                    stats = await db.get_queue_stock_stats()
+                    ready_stock = stats["ready_with_banner"] + stats["ready_without_banner"]
+                    if ready_stock < SCOUT_STOCK_SKIP_THRESHOLD:
+                        await run_scout_discovery(bot, mode="trending", limit=5, trigger="auto")
+                    else:
+                        log.info(f"Daily auto-scout skipped (ready stock {ready_stock} >= {SCOUT_STOCK_SKIP_THRESHOLD}).")
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            log.error(f"Daily scout loop error: {e}", exc_info=True)
+            await asyncio.sleep(60)
+
+
+# ============================================================
 # ◆ ENGINE LIFECYCLE MANAGEMENT
 # ============================================================
 def start_background_engines(bot: Bot) -> None:
-    """Starts all 4 background autopilot & disaster-recovery loops safely."""
+    """Starts all 5 background autopilot, scout & disaster-recovery loops safely."""
     stop_background_engines()
     reset_dump_stop()
     _engine_tasks.append(asyncio.create_task(_pdf_dumper_loop(bot)))
     _engine_tasks.append(asyncio.create_task(_ist_scheduler_loop(bot)))
     _engine_tasks.append(asyncio.create_task(_ongoing_updater_loop(bot)))
+    _engine_tasks.append(asyncio.create_task(_daily_scout_loop(bot)))
     _engine_tasks.append(asyncio.create_task(weekly_backup_loop(bot)))
-    log.info("All 4 Autopilot & Disaster-Recovery Background Engines are running.")
+    log.info("All 5 Autopilot, Smart Scout & Disaster-Recovery Background Engines are running.")
 
 
 def stop_background_engines() -> None:

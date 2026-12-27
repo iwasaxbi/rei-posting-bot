@@ -27,6 +27,7 @@ from Plugins.scheduler import (
     finalize_completed_manga,
     publish_queue_item,
     rescrape_manga_by_id,
+    run_scout_discovery,
 )
 from Plugins.scraper import detect_source, scrape_manga_url
 from Plugins.ui_helper import (
@@ -50,6 +51,7 @@ from Plugins.ui_helper import (
     kb_read_now,
     kb_remove_slots,
     kb_scheduler,
+    kb_scout_card,
     kb_settings,
     safe_delete_message,
     send_anchor_menu,
@@ -2299,3 +2301,179 @@ async def cb_pool_clear(callback: CallbackQuery, bot: Bot) -> None:
     await db.clear_pool_photos(cat)
     await callback.answer(f"Cleared {cat} photo pool.")
     await _render_photo_pools(bot, callback.from_user.id, callback.message.chat.id, callback.message.message_id)
+
+
+# ============================================================
+# ◆ SMART SCOUT ENGINE — /SCOUT COMMAND & 2-STEP CALLBACKS
+# ============================================================
+@router.message(Command("scout"))
+async def cmd_scout(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_admin(message.from_user.id):
+        await message.answer(Config.MESSAGES["PRIVATE_LOCK"])
+        return
+
+    parts = (message.text or "").split()
+    mode = "completed" if (len(parts) >= 2 and parts[1].strip().lower() == "completed") else "trending"
+    spawn_bg_task(run_scout_discovery(bot, mode=mode, limit=5, trigger="manual"))
+    await message.answer(
+        f"<b>✦ ʀᴇɪ — sᴄᴏᴜᴛ sᴄᴀɴ sᴛᴀʀᴛᴇᴅ</b>\n"
+        f"<blockquote>▸ On it, Boss. Scanning sources for top <code>{mode}</code> titles.\n"
+        f"▸ Filtered cards will arrive in your Log Channel shortly.</blockquote>",
+        parse_mode="HTML",
+    )
+
+
+@router.callback_query(F.data.startswith("sc_add:"))
+async def cb_scout_add_step1(callback: CallbackQuery) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
+        return
+
+    scout_id = callback.data.split(":", 1)[1].strip()
+    doc = await db.get_scout_candidate(scout_id)
+    if not doc:
+        await callback.answer(
+            "Boss, this scout card has expired. Run /scout for fresh titles.",
+            show_alert=True,
+        )
+        return
+
+    if doc.get("state") == "added":
+        await callback.answer("Already queued, Boss.", show_alert=True)
+        return
+
+    await callback.answer()
+    try:
+        await callback.message.edit_reply_markup(
+            reply_markup=kb_scout_card(
+                scout_id=scout_id,
+                source_url=doc.get("manga_link", ""),
+                stage="confirm_add",
+            )
+        )
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data.startswith("sc_cancel:"))
+async def cb_scout_cancel(callback: CallbackQuery) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
+        return
+
+    scout_id = callback.data.split(":", 1)[1].strip()
+    doc = await db.get_scout_candidate(scout_id)
+    if not doc:
+        await callback.answer("Card expired.", show_alert=True)
+        return
+
+    await callback.answer()
+    try:
+        await callback.message.edit_reply_markup(
+            reply_markup=kb_scout_card(
+                scout_id=scout_id,
+                source_url=doc.get("manga_link", ""),
+                stage="default",
+            )
+        )
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data.startswith("sc_confirm:"))
+async def cb_scout_confirm_add(callback: CallbackQuery) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
+        return
+
+    scout_id = callback.data.split(":", 1)[1].strip()
+    doc = await db.get_scout_candidate(scout_id)
+    if not doc:
+        await callback.answer(
+            "Boss, this scout card has expired. Run /scout for fresh titles.",
+            show_alert=True,
+        )
+        return
+
+    if doc.get("state") == "added":
+        await callback.answer("Already queued, Boss.", show_alert=True)
+        return
+
+    manga_link = (doc.get("manga_link") or "").strip()
+    if await db.is_url_in_queue(manga_link):
+        await db.mark_scout_candidate_state(scout_id, "added")
+        await callback.answer("Already in Queue / Library, Boss.", show_alert=True)
+        try:
+            await callback.message.edit_reply_markup(
+                reply_markup=kb_scout_card(
+                    scout_id=scout_id,
+                    source_url=manga_link,
+                    stage="added",
+                )
+            )
+        except Exception:
+            pass
+        return
+
+    manga_id = await db.next_manga_id()
+    await db.add_to_queue(
+        manga_link=manga_link,
+        source=doc.get("source") or detect_source(manga_link) or "manhwa18",
+        manga_id=manga_id,
+        title=doc.get("title") or "Untitled",
+        manga_type="Manhwa",
+        chapters_count=str(doc.get("chapters_count") or "0"),
+        status=doc.get("status") or "Ongoing",
+        synopsis=doc.get("synopsis") or "",
+        official_cover=doc.get("official_cover") or "",
+        ready_to_post=False,
+    )
+    await db.mark_scout_candidate_state(scout_id, "added", manga_id=manga_id)
+    await callback.answer(f"Queued ({manga_id}), Boss.")
+
+    try:
+        await callback.message.edit_reply_markup(
+            reply_markup=kb_scout_card(
+                scout_id=scout_id,
+                source_url=manga_link,
+                stage="added",
+                manga_id=manga_id,
+            )
+        )
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data.startswith("sc_skip:"))
+async def cb_scout_skip(callback: CallbackQuery) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
+        return
+
+    scout_id = callback.data.split(":", 1)[1].strip()
+    doc = await db.get_scout_candidate(scout_id)
+    if not doc:
+        await callback.answer(
+            "Boss, this scout card has expired.",
+            show_alert=True,
+        )
+        return
+
+    await db.mark_scout_ignored(
+        manga_link=doc.get("manga_link", ""),
+        title=doc.get("title", ""),
+        days=30,
+    )
+    await db.mark_scout_candidate_state(scout_id, "skipped")
+    await callback.answer("Skipped for 30 days, Boss.")
+
+    try:
+        await callback.message.edit_reply_markup(
+            reply_markup=kb_scout_card(
+                scout_id=scout_id,
+                source_url=doc.get("manga_link", ""),
+                stage="skipped",
+            )
+        )
+    except Exception:
+        pass

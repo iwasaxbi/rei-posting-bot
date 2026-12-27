@@ -1,5 +1,6 @@
 import random
-from datetime import datetime, timezone
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 import motor.motor_asyncio
@@ -30,6 +31,11 @@ class Database:
         self.manga_chapters = self.db["manga_chapters"]
         self.recent_batches = self.db["recent_batches"]  # Shared with AxbiFlixBot
 
+        # Smart Scout Engine & Daily Soft Cap
+        self.scout_candidates = self.db["scout_candidates"]
+        self.scout_ignored = self.db["scout_ignored"]
+        self.daily_dump_stats = self.db["daily_dump_stats"]
+
         # RAM caches (0ms UI reads, zero-flicker anchor tracking)
         self._admins_cache: set[int] = {Config.OWNER_ID} if Config.OWNER_ID else set()
         self._last_menu_msg_ids: Dict[int, Optional[int]] = {}
@@ -47,6 +53,14 @@ class Database:
             await self.manga_chapters.create_index(
                 [("manga_id", 1), ("chapter_num", 1)], unique=True
             )
+            await self.scout_candidates.create_index(
+                [("created_at", 1)], expireAfterSeconds=7 * 86400
+            )
+            await self.scout_candidates.create_index([("scout_id", 1)], unique=True)
+            await self.scout_ignored.create_index(
+                [("skip_until", 1)], expireAfterSeconds=0
+            )
+            await self.scout_ignored.create_index([("url", 1)], unique=True)
         except Exception as e:
             log.warning(f"Index creation warning: {e}")
 
@@ -393,10 +407,32 @@ class Database:
             "dumping": dumping,
         }
 
-    async def get_next_pending_dump(self) -> Optional[Dict[str, Any]]:
-        return await self.post_queue.find_one(
-            {"ready_to_post": False}, sort=[("added_at", 1)]
-        )
+    @staticmethod
+    def _parse_ch_count(val: Any) -> int:
+        digits = "".join(ch for ch in str(val or "") if ch.isdigit())
+        return int(digits) if digits else 0
+
+    async def get_next_pending_dump(
+        self, heavy_threshold: int = 100, min_safe_stock: int = 2
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Stock-Aware Priority Picker:
+        - If ready stock < min_safe_stock: prioritize normal (<100 ch) series first
+          to protect 6:00 PM & 12:00 AM IST slots.
+        - Fallback: if only heavy series exist, pick oldest heavy series (zero starvation).
+        - If ready stock >= min_safe_stock: pick oldest pending item (heavy runs full).
+        """
+        pending = await self.post_queue.find({"ready_to_post": False}).sort("added_at", 1).to_list(length=50)
+        if not pending:
+            return None
+
+        ready_stock = await self.post_queue.count_documents({"ready_to_post": True})
+        if ready_stock < min_safe_stock:
+            for item in pending:
+                if self._parse_ch_count(item.get("chapters_count")) < heavy_threshold:
+                    return item
+
+        return pending[0]
 
     async def get_queue_page(
         self, page: int = 0, per_page: int = 8
@@ -622,6 +658,100 @@ class Database:
     async def remove_ongoing(self, manga_id: str) -> bool:
         res = await self.ongoing_tracker.delete_one({"_id": str(manga_id)})
         return res.deleted_count > 0
+
+    # ==========================================
+    # ◆ SMART SCOUT ENGINE & DAILY SOFT CAP
+    # ==========================================
+    @staticmethod
+    def _normalize_scout_url(url: str) -> str:
+        return (url or "").strip().rstrip("/").lower()
+
+    async def is_scout_eligible(self, manga_link: str) -> bool:
+        """4-layer shield: 30-day skip cooldown, active 7-day scout, Queue, Ongoing, Library."""
+        norm = self._normalize_scout_url(manga_link)
+        if not norm:
+            return False
+
+        now_utc = datetime.now(timezone.utc)
+        if await self.scout_ignored.find_one({"url": norm, "skip_until": {"$gt": now_utc}}, {"_id": 1}):
+            return False
+        if await self.scout_candidates.find_one({"norm_url": norm}, {"_id": 1}):
+            return False
+        if await self.is_url_in_queue(manga_link):
+            return False
+        return True
+
+    async def save_scout_candidate(self, data: Dict[str, Any]) -> str:
+        """Saves a scouted Manhwa with a short 64-byte-safe ID (auto-expires in 7 days)."""
+        scout_id = f"sc_{secrets.token_hex(3)}"
+        doc = {
+            "scout_id": scout_id,
+            "manga_link": (data.get("manga_link") or "").strip().rstrip("/"),
+            "norm_url": self._normalize_scout_url(data.get("manga_link") or ""),
+            "title": (data.get("title") or "Unknown").strip(),
+            "source": (data.get("source") or "unknown").strip(),
+            "status": (data.get("status") or "Ongoing").strip(),
+            "chapters_count": int(data.get("chapters_count") or 0),
+            "official_cover": (data.get("official_cover") or "").strip(),
+            "synopsis": (data.get("synopsis") or "").strip(),
+            "mode": (data.get("mode") or "trending").strip(),
+            "state": "pending",  # pending | added | skipped
+            "created_at": datetime.now(timezone.utc),
+        }
+        await self.scout_candidates.insert_one(doc)
+        return scout_id
+
+    async def get_scout_candidate(self, scout_id: str) -> Optional[Dict[str, Any]]:
+        return await self.scout_candidates.find_one({"scout_id": str(scout_id)})
+
+    async def mark_scout_candidate_state(
+        self, scout_id: str, state: str, manga_id: str = ""
+    ) -> None:
+        update: Dict[str, Any] = {"state": state}
+        if manga_id:
+            update["manga_id"] = manga_id
+        await self.scout_candidates.update_one(
+            {"scout_id": str(scout_id)}, {"$set": update}
+        )
+
+    async def mark_scout_ignored(
+        self, manga_link: str, title: str = "", days: int = 30
+    ) -> None:
+        """Puts a skipped title on a 30-day cooldown (not a permanent ban)."""
+        norm = self._normalize_scout_url(manga_link)
+        if not norm:
+            return
+        skip_until = datetime.now(timezone.utc) + timedelta(days=days)
+        await self.scout_ignored.update_one(
+            {"url": norm},
+            {
+                "$set": {
+                    "url": norm,
+                    "title": (title or "").strip(),
+                    "skip_until": skip_until,
+                }
+            },
+            upsert=True,
+        )
+
+    @staticmethod
+    def _ist_date_key() -> str:
+        ist = timezone(timedelta(hours=5, minutes=30))
+        return datetime.now(ist).strftime("%Y-%m-%d")
+
+    async def get_daily_dumped_chapters(self) -> int:
+        doc = await self.daily_dump_stats.find_one({"_id": self._ist_date_key()})
+        return int(doc.get("chapters", 0)) if doc else 0
+
+    async def increment_daily_dumped_chapters(self, count: int = 1) -> int:
+        key = self._ist_date_key()
+        doc = await self.daily_dump_stats.find_one_and_update(
+            {"_id": key},
+            {"$inc": {"chapters": int(count)}},
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+        return int(doc.get("chapters", 0)) if doc else int(count)
 
 
 db = Database(Config.DB_URL, Config.DB_NAME)
