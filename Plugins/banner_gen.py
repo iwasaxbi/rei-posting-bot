@@ -1,5 +1,4 @@
 import asyncio
-import colorsys
 import os
 import random
 import textwrap
@@ -33,11 +32,28 @@ _FACE_CASCADE = None
 _CASCADE_TRIED = False
 
 _STYLES = ("clean", "divider", "tinted")
+_LAST_VARIANT: Optional[str] = None
 
-_TAGLINES = {
-    "clean": "THE HOME BUILT FOR EVERY MANHWA FAN",
-    "divider": "THE HOME OF COUNTLESS MANHWA ADVENTURES",
-    "tinted": "WHERE EVERY MANHWA MOMENT LIVES FOREVER",
+# 3 Distinct Signature Color Themes (Accent, Left Bottom Gradient Tint, Right Translucent Veil)
+_STYLE_THEMES = {
+    "clean": {
+        "accent": (138, 92, 255),       # Electric Violet
+        "grad_rgb": (18, 12, 36),       # Deep Violet-Black
+        "veil_rgba": (246, 245, 253, 218),
+        "tagline": "THE HOME BUILT FOR EVERY MANHWA FAN",
+    },
+    "divider": {
+        "accent": (232, 48, 118),       # Rose Crimson
+        "grad_rgb": (34, 10, 22),       # Deep Crimson-Black
+        "veil_rgba": (253, 245, 248, 216),
+        "tagline": "THE HOME OF COUNTLESS MANHWA ADVENTURES",
+    },
+    "tinted": {
+        "accent": (28, 148, 255),       # Cyber Blue
+        "grad_rgb": (10, 20, 38),       # Deep Navy-Black
+        "veil_rgba": (240, 247, 255, 214),
+        "tagline": "WHERE EVERY MANHWA MOMENT LIVES FOREVER",
+    },
 }
 
 _BOLD_FONT_PATHS = (
@@ -165,41 +181,20 @@ def _fit_cover(
     return resized
 
 
-def _extract_accent_color(img: Image.Image) -> Tuple[int, int, int]:
-    """Extracts a vibrant accent color from the cover for READ NOW & '+' button."""
-    fallback = (132, 86, 255)
-    try:
-        small = img.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR)
-        best_rgb = None
-        best_score = 0.0
-        for r, g, b in small.getdata():
-            h, s, v = colorsys.rgb_to_hsv(r / 255.0, g / 255.0, b / 255.0)
-            if s < 0.40 or v < 0.35 or v > 0.95:
-                continue
-            score = (s * 1.45) + (0.65 - abs(v - 0.72))
-            if score > best_score:
-                best_score = score
-                best_rgb = (r, g, b)
-
-        if best_rgb:
-            h, s, v = colorsys.rgb_to_hsv(best_rgb[0] / 255.0, best_rgb[1] / 255.0, best_rgb[2] / 255.0)
-            s = min(max(s, 0.70), 0.92)
-            v = min(max(v, 0.72), 0.92)
-            nr, ng, nb = colorsys.hsv_to_rgb(h, s, v)
-            return (int(nr * 255), int(ng * 255), int(nb * 255))
-    except Exception:
-        pass
-    return fallback
-
-
-def _draw_left_bottom_gradient(canvas: Image.Image, width: int, height: int) -> None:
-    """Smooth dark bottom gradient on the lower 30% of the left HD cover panel."""
-    grad_h = int(height * 0.30)
+def _draw_left_bottom_gradient(
+    canvas: Image.Image,
+    width: int,
+    height: int,
+    tint_rgb: Tuple[int, int, int] = (14, 14, 22),
+) -> None:
+    """Smooth tinted dark bottom gradient on the lower 32% of the left HD cover panel."""
+    grad_h = int(height * 0.32)
     overlay = Image.new("RGBA", (width, grad_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
+    r, g, b = tint_rgb
     for y in range(grad_h):
-        alpha = int(205 * ((y / float(grad_h)) ** 1.5))
-        draw.line([(0, y), (width, y)], fill=(10, 12, 18, alpha))
+        alpha = int(218 * ((y / float(grad_h)) ** 1.45))
+        draw.line([(0, y), (width, y)], fill=(r, g, b, alpha))
     canvas.paste(overlay, (0, height - grad_h), overlay)
 
 
@@ -221,7 +216,7 @@ def _draw_nav_bar(
     iy = nav_y + nav_h // 2
     white = (255, 255, 255, 255)
 
-    # 1. Home Icon (filled crisp house)
+    # 1. Home Icon
     hx = nav_x + 86
     draw.polygon([(hx, iy - 16), (hx - 16, iy - 2), (hx + 16, iy - 2)], fill=white)
     draw.rectangle([hx - 11, iy - 2, hx + 11, iy + 14], fill=white)
@@ -266,70 +261,88 @@ def _build_editorial_banner_sync(
     clean_title = (clean_title or "Untitled").strip()
     clean_syn = (clean_syn or "Read the latest chapters in HD exclusively on Manhwa Flix.").strip()
 
+    theme = _STYLE_THEMES.get(variant, _STYLE_THEMES["clean"])
+    accent: Tuple[int, int, int] = theme["accent"]
+    grad_rgb: Tuple[int, int, int] = theme["grad_rgb"]
+    veil_rgba: Tuple[int, int, int, int] = theme["veil_rgba"]
+    tagline: str = theme["tagline"]
+
     canvas = Image.new("RGBA", (_W, _H), (246, 247, 250, 255))
 
     with Image.open(BytesIO(cover_bytes)) as raw_img:
         cover_rgb = raw_img.convert("RGB")
-        accent = _extract_accent_color(cover_rgb)
 
         # 1. Left Panel: Zero-blur sharp HD cover
         left_cover = _fit_cover(cover_rgb, _LEFT_W, _H, sharpen=True).convert("RGBA")
         canvas.paste(left_cover, (0, 0))
 
-        # 2. Right Panel Background: Same HD cover + translucent light veil (never plain white)
+        # 2. Right Panel Background: Same HD cover + style-tinted translucent veil
         right_bg = _fit_cover(cover_rgb, _RIGHT_W, _H, sharpen=False).convert("RGBA")
-        if variant == "tinted":
-            veil_r = int(242 + (accent[0] - 242) * 0.08)
-            veil_g = int(244 + (accent[1] - 244) * 0.08)
-            veil_b = int(248 + (accent[2] - 248) * 0.08)
-            veil = Image.new("RGBA", (_RIGHT_W, _H), (veil_r, veil_g, veil_b, 214))
-        elif variant == "divider":
-            veil = Image.new("RGBA", (_RIGHT_W, _H), (244, 246, 250, 218))
-        else:
-            veil = Image.new("RGBA", (_RIGHT_W, _H), (246, 247, 251, 220))
-
+        veil = Image.new("RGBA", (_RIGHT_W, _H), veil_rgba)
         right_panel = Image.alpha_composite(right_bg, veil)
         canvas.paste(right_panel, (_RIGHT_X, 0))
 
-    _draw_left_bottom_gradient(canvas, _LEFT_W, _H)
+    _draw_left_bottom_gradient(canvas, _LEFT_W, _H, tint_rgb=grad_rgb)
     draw = ImageDraw.Draw(canvas)
 
     # Crisp hairline divider between Left Cover & Right Editorial Panel
     draw.line([(_LEFT_W, 0), (_LEFT_W, _H)], fill=(215, 220, 228, 255), width=2)
 
-    # 3. Left Panel Bottom Promo Text + Vertical Bar + Brand
-    f_promo = _load_font(15, bold=True)
+    # 3. Left Panel Bottom Promo Text + Accent Vertical Bar + Brand (Dynamically Centered)
+    f_promo = _load_font(14, bold=True)
+    f_left_brand = _load_font(32, bold=True)
     promo_lines = (
         "STAY CONNECTED FOR EXCITING UPDATES,",
         "EXCLUSIVE NEWS, RELEASE SCHEDULES, AND",
-        "SNEAK PEEKS INTO UPCOMING RELEASES.....",
+        "SNEAK PEEKS INTO UPCOMING RELEASES...",
     )
-    py = _H - 126
-    for pline in promo_lines:
-        draw.text((126, py), pline, font=f_promo, fill=(242, 244, 248, 235))
-        py += 23
+    promo_w = max(int(draw.textlength(line, font=f_promo)) for line in promo_lines)
+    brand_w = int(draw.textlength(brand_name, font=f_left_brand))
+    gap = 24
+    bar_w = 4
+    total_block_w = promo_w + gap + bar_w + gap + brand_w
+    start_x = max(36, (_LEFT_W - total_block_w) // 2)
 
-    bar_x = 468
-    draw.line([(bar_x, _H - 128), (bar_x, _H - 64)], fill=(255, 255, 255, 225), width=3)
+    block_cy = _H - 92
+    line_step = 22
+    first_line_cy = block_cy - line_step
+    for idx, pline in enumerate(promo_lines):
+        draw.text(
+            (start_x, first_line_cy + idx * line_step),
+            pline,
+            font=f_promo,
+            fill=(242, 244, 248, 240),
+            anchor="lm",
+        )
 
-    f_left_brand = _load_font(34, bold=True)
-    draw.text((bar_x + 22, _H - 114), brand_name, font=f_left_brand, fill=(255, 255, 255, 255))
+    bar_x = start_x + promo_w + gap
+    draw.line([(bar_x, block_cy - 30), (bar_x, block_cy + 30)], fill=accent + (255,), width=bar_w)
 
-    # 4. Right Panel Top Header Bar
+    brand_x = bar_x + bar_w + gap
+    draw.text(
+        (brand_x, block_cy),
+        brand_name,
+        font=f_left_brand,
+        fill=(255, 255, 255, 255),
+        anchor="lm",
+    )
+
+    # 4. Right Panel Top Header Bar (Single Horizontal Centerline)
     pad_x = _RIGHT_X + 92
+    hdr_cy = 76
     f_hdr_brand = _load_font(26, bold=True)
     f_hdr_tag = _load_font(16, bold=True)
 
-    draw.text((pad_x, 62), brand_name, font=f_hdr_brand, fill=(52, 56, 66, 245))
+    draw.text((pad_x, hdr_cy), brand_name, font=f_hdr_brand, fill=(46, 50, 60, 245), anchor="lm")
 
-    tagline = _TAGLINES.get(variant, _TAGLINES["clean"])
     tag_w = int(draw.textlength(tagline, font=f_hdr_tag))
     hx = _W - 102
-    tag_x = max(pad_x + 260, hx - tag_w - 64)
-    draw.text((tag_x, 68), tagline, font=f_hdr_tag, fill=(108, 114, 126, 235))
+    tag_x = max(pad_x + 260, hx - tag_w - 56)
+    draw.text((tag_x, hdr_cy), tagline, font=f_hdr_tag, fill=(104, 110, 124, 235), anchor="lm")
 
-    # Hamburger menu icon (top-right)
-    for hy in (62, 74, 86):
+    # Hamburger menu icon (centered on hdr_cy)
+    for offset in (-12, 0, 12):
+        hy = hdr_cy + offset - 2
         draw.rounded_rectangle([hx, hy, hx + 36, hy + 4], radius=2, fill=(32, 35, 42, 255))
 
     # 5. Right Panel Main Title (Bold Editorial)
@@ -343,17 +356,17 @@ def _build_editorial_banner_sync(
 
     ty = 368 if len(title_lines) == 2 else 402
     if variant == "tinted":
-        # Subtle accent pill bar above title for Style 3
-        draw.rounded_rectangle([pad_x, ty - 28, pad_x + 76, ty - 20], radius=4, fill=accent + (255,))
+        # Crisp accent bar above title for Style 3 (Cyber Blue)
+        draw.rounded_rectangle([pad_x, ty - 28, pad_x + 88, ty - 20], radius=4, fill=accent + (255,))
 
     for line in title_lines:
         draw.text((pad_x, ty), line, font=f_title, fill=(18, 20, 26, 255))
         ty += int(title_size * 1.18)
 
-    # Optional crisp horizontal divider under title (Style 2 — Tougen Anki style)
+    # Crisp accent-tinted horizontal divider under title for Style 2 (Rose Crimson)
     if variant == "divider":
         div_y = ty + 14
-        draw.line([(pad_x, div_y), (_W - 92, div_y)], fill=(185, 192, 204, 210), width=2)
+        draw.line([(pad_x, div_y), (_W - 92, div_y)], fill=accent + (180,), width=3)
         sy = div_y + 28
     else:
         sy = ty + 24
@@ -362,10 +375,10 @@ def _build_editorial_banner_sync(
     f_syn = _load_font(23, bold=False)
     syn_lines = textwrap.wrap(clean_syn[:340], width=62)[:4]
     for line in syn_lines:
-        draw.text((pad_x, sy), line, font=f_syn, fill=(68, 72, 82, 245))
+        draw.text((pad_x, sy), line, font=f_syn, fill=(64, 68, 78, 245))
         sy += 35
 
-    # 7. Action Row: Dark "READ NOW" Pill (Accent NOW) + White Bookmark Circle
+    # 7. Action Row: Dark "READ NOW" Pill (Style-Accent NOW) + White Bookmark Circle
     btn_y = max(sy + 48, 718)
     pill_w, pill_h = 246, 68
     draw.rounded_rectangle(
@@ -380,8 +393,9 @@ def _build_editorial_banner_sync(
     read_w = int(draw.textlength(read_txt, font=f_btn))
     now_w = int(draw.textlength(now_txt, font=f_btn))
     start_tx = pad_x + (pill_w - (read_w + now_w)) // 2
-    draw.text((start_tx, btn_y + 20), read_txt, font=f_btn, fill=(255, 255, 255, 255))
-    draw.text((start_tx + read_w, btn_y + 20), now_txt, font=f_btn, fill=accent + (255,))
+    btn_cy = btn_y + pill_h // 2
+    draw.text((start_tx, btn_cy), read_txt, font=f_btn, fill=(255, 255, 255, 255), anchor="lm")
+    draw.text((start_tx + read_w, btn_cy), now_txt, font=f_btn, fill=accent + (255,), anchor="lm")
 
     # White Circular Bookmark Button
     bm_cx = pad_x + pill_w + 54
@@ -390,7 +404,7 @@ def _build_editorial_banner_sync(
     draw.ellipse(
         [bm_cx - bm_r, bm_cy - bm_r, bm_cx + bm_r, bm_cy + bm_r],
         fill=(255, 255, 255, 245),
-        outline=(220, 224, 232, 255),
+        outline=accent + (165,),
         width=2,
     )
     draw.polygon(
@@ -428,12 +442,18 @@ async def generate_manhwa_banner(
     chapters: Optional[str] = None,
     rating: Optional[str] = None,
 ) -> Optional[bytes]:
-    """Async wrapper generating a 1920x1080 HD Split Editorial banner (3 random styles)."""
+    """Async wrapper generating a 1920x1080 HD Split Editorial banner with 3 distinct color themes."""
+    global _LAST_VARIANT
     if not cover_bytes:
         return None
 
     chosen = (style or "random").strip().lower()
-    variant = chosen if chosen in _STYLES else random.choice(_STYLES)
+    if chosen in _STYLES:
+        variant = chosen
+    else:
+        pool = [s for s in _STYLES if s != _LAST_VARIANT]
+        variant = random.choice(pool)
+    _LAST_VARIANT = variant
 
     try:
         return await asyncio.to_thread(
