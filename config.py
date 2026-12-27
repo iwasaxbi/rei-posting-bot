@@ -107,6 +107,19 @@ class Config:
     PORT: int = _env_int("PORT", 8080)
 
     # ==========================================
+    # ◆ SMART SCOUT ENGINE CONFIGURATION
+    # ==========================================
+    SCOUT_SOURCES: List[str] = ["hentai20", "manhwa18", "hentai18"]
+    SCOUT_DEFAULT_LIMIT: int = _env_int("SCOUT_DEFAULT_LIMIT", 10)
+    SCOUT_MAX_LIMIT: int = _env_int("SCOUT_MAX_LIMIT", 15)
+    SCOUT_MIN_CHAPTERS: int = _env_int("SCOUT_MIN_CHAPTERS", 10)
+    SCOUT_MAX_CHAPTERS: int = _env_int("SCOUT_MAX_CHAPTERS", 90)
+    SCOUT_EST_MB_PER_CHAPTER: int = _env_int("SCOUT_EST_MB_PER_CHAPTER", 12)
+    SCOUT_MAX_EST_SIZE_MB: int = _env_int("SCOUT_MAX_EST_SIZE_MB", 1100)  # ~1.1 GB ceiling
+    SCOUT_MAX_PER_SOURCE: int = _env_int("SCOUT_MAX_PER_SOURCE", 4)
+    SCOUT_STOCK_SKIP_THRESHOLD: int = _env_int("SCOUT_STOCK_SKIP_THRESHOLD", 6)
+
+    # ==========================================
     # ◆ RANDOM PHOTO POOL SEEDS
     # ==========================================
     START_BANNER_FILE_ID: str = os.getenv("START_BANNER_FILE_ID", "").strip()

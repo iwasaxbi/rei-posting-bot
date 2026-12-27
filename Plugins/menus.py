@@ -27,8 +27,8 @@ from Plugins.scheduler import (
     finalize_completed_manga,
     publish_queue_item,
     rescrape_manga_by_id,
-    run_scout_discovery,
 )
+from Plugins.scout_engine import get_scout_session, render_scout_session_page
 from Plugins.scraper import detect_source, scrape_manga_url
 from Plugins.ui_helper import (
     edit_or_anchor_menu,
@@ -2304,23 +2304,51 @@ async def cb_pool_clear(callback: CallbackQuery, bot: Bot) -> None:
 
 
 # ============================================================
-# ◆ SMART SCOUT ENGINE — /SCOUT COMMAND & 2-STEP CALLBACKS
+# ◆ SMART SCOUT ENGINE — PAGINATED DECK & 2-STEP CALLBACKS
 # ============================================================
-@router.message(Command("scout"))
-async def cmd_scout(message: Message, bot: Bot) -> None:
-    if not message.from_user or not db.is_admin(message.from_user.id):
-        await message.answer(Config.MESSAGES["PRIVATE_LOCK"])
+def _parse_scout_cb(raw_data: str) -> tuple[str, str, int]:
+    """Parses sc_action:{scout_id}[:{session_id}:{page_index}] safely."""
+    parts = raw_data.split(":")
+    scout_id = parts[1].strip() if len(parts) > 1 else ""
+    session_id = parts[2].strip() if len(parts) > 2 else ""
+    page_idx = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+    return scout_id, session_id, page_idx
+
+
+async def _get_session_total(session_id: str) -> int:
+    if not session_id:
+        return 1
+    session = await get_scout_session(session_id)
+    return len(session.get("items") or []) if session else 1
+
+
+@router.callback_query(F.data.startswith("sc_page:"))
+async def cb_scout_page(callback: CallbackQuery, bot: Bot) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
-    parts = (message.text or "").split()
-    mode = "completed" if (len(parts) >= 2 and parts[1].strip().lower() == "completed") else "trending"
-    spawn_bg_task(run_scout_discovery(bot, mode=mode, limit=5, trigger="manual"))
-    await message.answer(
-        f"<b>✦ ʀᴇɪ — sᴄᴏᴜᴛ sᴄᴀɴ sᴛᴀʀᴛᴇᴅ</b>\n"
-        f"<blockquote>▸ On it, Boss. Scanning sources for top <code>{mode}</code> titles.\n"
-        f"▸ Filtered cards will arrive in your Log Channel shortly.</blockquote>",
-        parse_mode="HTML",
+    parts = callback.data.split(":")
+    if len(parts) < 3:
+        await callback.answer()
+        return
+
+    session_id = parts[1].strip()
+    page_idx = int(parts[2]) if parts[2].isdigit() else 0
+    await callback.answer()
+
+    ok = await render_scout_session_page(
+        bot=bot,
+        chat_id=callback.message.chat.id,
+        message_id=callback.message.message_id,
+        session_id=session_id,
+        page_index=page_idx,
     )
+    if not ok:
+        await callback.answer(
+            "Boss, this scout session has expired. Run /scout for fresh titles.",
+            show_alert=True,
+        )
 
 
 @router.callback_query(F.data.startswith("sc_add:"))
@@ -2329,7 +2357,7 @@ async def cb_scout_add_step1(callback: CallbackQuery) -> None:
         await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
-    scout_id = callback.data.split(":", 1)[1].strip()
+    scout_id, session_id, page_idx = _parse_scout_cb(callback.data)
     doc = await db.get_scout_candidate(scout_id)
     if not doc:
         await callback.answer(
@@ -2343,12 +2371,16 @@ async def cb_scout_add_step1(callback: CallbackQuery) -> None:
         return
 
     await callback.answer()
+    total_pages = await _get_session_total(session_id)
     try:
         await callback.message.edit_reply_markup(
             reply_markup=kb_scout_card(
                 scout_id=scout_id,
                 source_url=doc.get("manga_link", ""),
                 stage="confirm_add",
+                session_id=session_id,
+                page_index=page_idx,
+                total_pages=total_pages,
             )
         )
     except Exception:
@@ -2361,19 +2393,23 @@ async def cb_scout_cancel(callback: CallbackQuery) -> None:
         await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
-    scout_id = callback.data.split(":", 1)[1].strip()
+    scout_id, session_id, page_idx = _parse_scout_cb(callback.data)
     doc = await db.get_scout_candidate(scout_id)
     if not doc:
         await callback.answer("Card expired.", show_alert=True)
         return
 
     await callback.answer()
+    total_pages = await _get_session_total(session_id)
     try:
         await callback.message.edit_reply_markup(
             reply_markup=kb_scout_card(
                 scout_id=scout_id,
                 source_url=doc.get("manga_link", ""),
                 stage="default",
+                session_id=session_id,
+                page_index=page_idx,
+                total_pages=total_pages,
             )
         )
     except Exception:
@@ -2386,7 +2422,7 @@ async def cb_scout_confirm_add(callback: CallbackQuery) -> None:
         await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
-    scout_id = callback.data.split(":", 1)[1].strip()
+    scout_id, session_id, page_idx = _parse_scout_cb(callback.data)
     doc = await db.get_scout_candidate(scout_id)
     if not doc:
         await callback.answer(
@@ -2395,6 +2431,7 @@ async def cb_scout_confirm_add(callback: CallbackQuery) -> None:
         )
         return
 
+    total_pages = await _get_session_total(session_id)
     if doc.get("state") == "added":
         await callback.answer("Already queued, Boss.", show_alert=True)
         return
@@ -2409,6 +2446,9 @@ async def cb_scout_confirm_add(callback: CallbackQuery) -> None:
                     scout_id=scout_id,
                     source_url=manga_link,
                     stage="added",
+                    session_id=session_id,
+                    page_index=page_idx,
+                    total_pages=total_pages,
                 )
             )
         except Exception:
@@ -2438,6 +2478,9 @@ async def cb_scout_confirm_add(callback: CallbackQuery) -> None:
                 source_url=manga_link,
                 stage="added",
                 manga_id=manga_id,
+                session_id=session_id,
+                page_index=page_idx,
+                total_pages=total_pages,
             )
         )
     except Exception:
@@ -2450,13 +2493,10 @@ async def cb_scout_skip(callback: CallbackQuery) -> None:
         await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
         return
 
-    scout_id = callback.data.split(":", 1)[1].strip()
+    scout_id, session_id, page_idx = _parse_scout_cb(callback.data)
     doc = await db.get_scout_candidate(scout_id)
     if not doc:
-        await callback.answer(
-            "Boss, this scout card has expired.",
-            show_alert=True,
-        )
+        await callback.answer("Boss, this scout card has expired.", show_alert=True)
         return
 
     await db.mark_scout_ignored(
@@ -2467,12 +2507,16 @@ async def cb_scout_skip(callback: CallbackQuery) -> None:
     await db.mark_scout_candidate_state(scout_id, "skipped")
     await callback.answer("Skipped for 30 days, Boss.")
 
+    total_pages = await _get_session_total(session_id)
     try:
         await callback.message.edit_reply_markup(
             reply_markup=kb_scout_card(
                 scout_id=scout_id,
                 source_url=doc.get("manga_link", ""),
                 stage="skipped",
+                session_id=session_id,
+                page_index=page_idx,
+                total_pages=total_pages,
             )
         )
     except Exception:

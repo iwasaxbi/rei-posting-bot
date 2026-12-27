@@ -690,6 +690,51 @@ class Hentai18Scraper:
 
         return list(dict.fromkeys(images))
 
+    async def scrape_listing_urls(
+        self, mode: str = "trending", limit: int = 20
+    ) -> List[str]:
+        """Fetches Trending or Completed Manhwa URLs from Hentai18 listing pages."""
+        mode_key = (mode or "trending").strip().lower()
+        if mode_key == "completed":
+            candidate_pages = [
+                f"{self.BASE_URL}/completed",
+                f"{self.BASE_URL}/hentai-list?status=completed",
+                f"{self.BASE_URL}/",
+            ]
+        else:
+            candidate_pages = [
+                f"{self.BASE_URL}/popular",
+                f"{self.BASE_URL}/hentai-list",
+                f"{self.BASE_URL}/",
+            ]
+
+        urls: List[str] = []
+        seen: set[str] = set()
+
+        for page_url in candidate_pages:
+            raw_html = await self._get_html(page_url)
+            if not raw_html:
+                continue
+            soup = BeautifulSoup(raw_html, "html.parser")
+            for a_tag in soup.select("a[href*='/read-hentai/']"):
+                href = self._fix_url(a_tag.get("href"))
+                if not href:
+                    continue
+                parsed = urlparse(href)
+                parts = [p for p in parsed.path.split("/") if p]
+                if len(parts) != 2 or parts[0].lower() != "read-hentai":
+                    continue
+                clean_url = f"{self.BASE_URL}/read-hentai/{parts[1]}"
+                if clean_url not in seen:
+                    seen.add(clean_url)
+                    urls.append(clean_url)
+                    if len(urls) >= limit:
+                        return urls
+            if urls:
+                break
+
+        return urls
+
 
 # ==========================================
 # ◆ MANHWA18 SCRAPER (AUDITED & HARDENED)
@@ -992,52 +1037,106 @@ class Manhwa18Scraper:
 
         return list(dict.fromkeys(pages))
 
+    async def _fetch_raw_html(self, url: str) -> Optional[str]:
+        """Fetches raw HTML for listing fallback when Inertia props structure varies."""
+        if self.c_session is not None:
+            try:
+                res = await self.c_session.get(url, headers=self.HEADERS)
+                if res.status_code == 200 and not _looks_like_cf_challenge(res.text):
+                    return res.text
+            except Exception as e:
+                log.warning(f"Manhwa18 raw curl_cffi error ({url}): {e}")
+            return None
+
+        if not self.a_session or self.a_session.closed:
+            self.a_session = aiohttp.ClientSession(headers=self.HEADERS, timeout=self.timeout)
+        try:
+            async with self.a_session.get(url, timeout=self.timeout) as resp:
+                if resp.status == 200:
+                    body = await resp.text()
+                    if not _looks_like_cf_challenge(body):
+                        return body
+        except Exception as e:
+            log.warning(f"Manhwa18 raw aiohttp error ({url}): {e}")
+        return None
+
     async def scrape_listing_urls(
         self, mode: str = "trending", limit: int = 20
     ) -> List[str]:
-        """Fetches top Trending or Completed Manhwa URLs from Manhwa18 Inertia listings."""
+        """Fetches Trending or Completed Manhwa URLs from Manhwa18 (Inertia + DOM fallback)."""
         mode_key = (mode or "trending").strip().lower()
         if mode_key == "completed":
             candidate_pages = [
                 f"{self.BASE_URL}/manga-list?status=1&sort=views",
                 f"{self.BASE_URL}/manga-list?status=1",
+                f"{self.BASE_URL}/manga-list",
             ]
         else:
             candidate_pages = [
                 f"{self.BASE_URL}/manga-list?sort=views",
+                f"{self.BASE_URL}/manga-list?sort=latest",
                 f"{self.BASE_URL}/manga-list",
+                f"{self.BASE_URL}/",
             ]
 
         urls: List[str] = []
         seen: set[str] = set()
 
         for page_url in candidate_pages:
-            props = await self._get_inertia_props(page_url)
-            if not props or not isinstance(props, dict):
+            raw_html = await self._fetch_raw_html(page_url)
+            if not raw_html:
                 continue
 
-            raw_items: List[Any] = []
-            for key in ("mangas", "popularMangas", "latestMangas", "data"):
-                val = props.get(key)
-                if isinstance(val, list):
-                    raw_items = val
-                    break
-                if isinstance(val, dict) and isinstance(val.get("data"), list):
-                    raw_items = val["data"]
-                    break
+            soup = BeautifulSoup(raw_html, "html.parser")
 
-            for item in raw_items:
-                if not isinstance(item, dict):
-                    continue
-                slug = (item.get("slug") or "").strip().strip("/")
-                if not slug:
-                    continue
-                clean_url = f"{self.BASE_URL}/manga/{slug}"
-                if clean_url not in seen:
-                    seen.add(clean_url)
-                    urls.append(clean_url)
-                    if len(urls) >= limit:
-                        return urls
+            # 1. Try Inertia JSON props first
+            app_div = soup.find("div", id="app")
+            if app_div and app_div.get("data-page"):
+                try:
+                    props = json.loads(html.unescape(app_div["data-page"])).get("props", {})
+                    if isinstance(props, dict):
+                        raw_items: List[Any] = []
+                        for key in ("mangas", "popularMangas", "latestMangas", "items", "list", "data"):
+                            val = props.get(key)
+                            if isinstance(val, list) and val:
+                                raw_items = val
+                                break
+                            if isinstance(val, dict) and isinstance(val.get("data"), list) and val["data"]:
+                                raw_items = val["data"]
+                                break
+
+                        for item in raw_items:
+                            if not isinstance(item, dict):
+                                continue
+                            slug = (item.get("slug") or "").strip().strip("/")
+                            if not slug:
+                                continue
+                            clean_url = f"{self.BASE_URL}/manga/{slug}"
+                            if clean_url not in seen:
+                                seen.add(clean_url)
+                                urls.append(clean_url)
+                                if len(urls) >= limit:
+                                    return urls
+                except Exception as e:
+                    log.warning(f"Manhwa18 listing Inertia parse error ({page_url}): {e}")
+
+            # 2. DOM fallback if Inertia props yielded nothing
+            if not urls:
+                for a_tag in soup.select("a[href*='/manga/']"):
+                    href = self._fix_url(a_tag.get("href"))
+                    if not href:
+                        continue
+                    parsed = urlparse(href)
+                    parts = [p for p in parsed.path.split("/") if p]
+                    if len(parts) != 2 or parts[0].lower() != "manga":
+                        continue
+                    clean_url = f"{self.BASE_URL}/manga/{parts[1]}"
+                    if clean_url not in seen:
+                        seen.add(clean_url)
+                        urls.append(clean_url)
+                        if len(urls) >= limit:
+                            return urls
+
             if urls:
                 break
 

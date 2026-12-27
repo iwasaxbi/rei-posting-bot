@@ -21,6 +21,7 @@ from aiogram.types import (
 from config import Config, LOGGER
 from database.database import db
 from Plugins.menus import BotStates, _arm_timeout, _cancel_timeout
+from Plugins.scheduler import run_scout_discovery
 from Plugins.ui_helper import (
     kb_cancel,
     kb_home,
@@ -29,6 +30,7 @@ from Plugins.ui_helper import (
     kb_scheduler,
     kb_settings,
     send_anchor_menu,
+    spawn_bg_task,
     styled_btn,
 )
 
@@ -51,6 +53,7 @@ ADMIN_BOT_COMMANDS = [
     BotCommand(command="queue", description="◈ ᴠɪᴇᴡ ᴘᴏsᴛ ǫᴜᴇᴜᴇ"),
     BotCommand(command="scheduler", description="↻ 30-ᴅᴀʏ sᴄʜᴇᴅᴜʟᴇʀ"),
     BotCommand(command="ongoing", description="↻ ᴏɴɢᴏɪɴɢ ᴛʀᴀᴄᴋᴇʀ"),
+    BotCommand(command="scout", description="✦ sᴍᴀʀᴛ sᴄᴏᴜᴛ ᴅɪsᴄᴏᴠᴇʀʏ"),
     BotCommand(command="banner", description="◈ ᴘʀᴇᴠɪᴇᴡ ʜᴅ ʙᴀɴɴᴇʀ"),
     BotCommand(command="track", description="＋ ᴛʀᴀᴄᴋ ᴏɴɢᴏɪɴɢ ʙʏ ɪᴅ"),
     BotCommand(command="rescrape", description="↻ ʀᴇsᴄʀᴀᴘᴇ ʜᴅ ᴘᴅғs"),
@@ -516,6 +519,41 @@ async def cmd_settings(message: Message, state: FSMContext, bot: Bot) -> None:
         reply_markup=kb_settings(),
         user_msg_id=message.message_id,
         photo=db.pick_random_photo("SETTINGS"),
+    )
+
+
+# ============================================================
+# ◆ /SCOUT — SMART MULTI-SOURCE DISCOVERY COMMAND
+# ============================================================
+@commands_router.message(Command("scout"))
+async def cmd_scout(message: Message, state: FSMContext, bot: Bot) -> None:
+    if not await _require_admin(message):
+        return
+
+    uid = message.from_user.id
+    _cancel_timeout(uid)
+    await state.clear()
+
+    parts = (message.text or "").split()[1:]
+    mode = "trending"
+    default_limit = int(getattr(Config, "SCOUT_DEFAULT_LIMIT", 10))
+    max_limit = int(getattr(Config, "SCOUT_MAX_LIMIT", 15))
+    limit = default_limit
+
+    for arg in parts:
+        token = arg.strip().lower()
+        if token in ("trending", "completed"):
+            mode = token
+        elif token.isdigit():
+            limit = max(1, min(int(token), max_limit))
+
+    spawn_bg_task(run_scout_discovery(bot, mode=mode, limit=limit, trigger="manual"))
+    await message.answer(
+        f"<b>✦ ʀᴇɪ — sᴄᴏᴜᴛ sᴄᴀɴ ɪɴɪᴛɪᴀᴛᴇᴅ</b>\n"
+        f"<blockquote>▸ On it, Boss. Scanning all active sources for top <code>{limit}</code> "
+        f"lightweight <code>{mode}</code> titles.\n"
+        f"▸ Validated results will appear as a single paginated deck in your Log Channel shortly.</blockquote>",
+        parse_mode="HTML",
     )
 
 

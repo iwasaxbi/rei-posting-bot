@@ -658,10 +658,15 @@ def format_library_card(item: Dict[str, Any]) -> str:
 
 
 # ============================================================
-# ◆ SMART SCOUT ENGINE — LOG CHANNEL CARDS & 2-STEP BUTTONS
+# ◆ SMART SCOUT ENGINE — PAGINATED LOG CHANNEL DECK & 2-STEP BUTTONS
 # ============================================================
-def format_scout_card(data: Dict[str, Any]) -> str:
-    """Formats a Rei (F.R.I.D.A.Y.) Log Channel Scout Discovery card."""
+def format_scout_card(
+    data: Dict[str, Any],
+    page_index: int = 0,
+    total_pages: int = 1,
+    source_summary: str = "",
+) -> str:
+    """Formats a Rei (F.R.I.D.A.Y.) Paginated Log Channel Scout Discovery card."""
     clean_title, clean_syn = censor_caption_fields(
         data.get("title") or "Untitled",
         data.get("synopsis") or "",
@@ -672,21 +677,30 @@ def format_scout_card(data: Dict[str, Any]) -> str:
     mode_label = "ᴄᴏᴍᴘʟᴇᴛᴇᴅ" if str(data.get("mode", "")).lower() == "completed" else "ᴛʀᴇɴᴅɪɴɢ"
 
     chapters = int(data.get("chapters_count") or 0)
-    est_gb = round((chapters * 12) / 1024, 2)
-    heavy_tag = "  <b>⚠ ʜᴇᴀᴠʏ</b>" if chapters >= 120 else ""
+    mb_per_ch = int(getattr(Config, "SCOUT_EST_MB_PER_CHAPTER", 12))
+    est_mb = int(data.get("est_mb") or (chapters * mb_per_ch))
+    size_label = f"~{est_mb} MB" if est_mb < 1024 else f"~{round(est_mb / 1024, 2)} GB"
 
     raw_syn = (clean_syn or "No synopsis available.").strip()
-    if len(raw_syn) > 280:
-        raw_syn = raw_syn[:277].rstrip() + "..."
+    if len(raw_syn) > 260:
+        raw_syn = raw_syn[:257].rstrip() + "..."
     safe_syn = html.escape(raw_syn)
 
+    page_badge = f" ({page_index + 1}/{max(1, total_pages)})" if total_pages > 1 else ""
+    summary_line = (
+        f"\n<b>▸ ᴅᴇᴄᴋ ᴍɪx :</b> <code>{html.escape(source_summary)}</code>"
+        if source_summary
+        else ""
+    )
+
     return (
-        f"<b>✦ ʀᴇɪ sᴄᴏᴜᴛ — {mode_label}</b>\n\n"
+        f"<b>✦ ʀᴇɪ sᴄᴏᴜᴛ — {mode_label}{page_badge}</b>\n\n"
         f"<blockquote>"
         f"<b>◆ ᴛɪᴛʟᴇ :</b> {safe_title}\n"
         f"<b>▸ sᴏᴜʀᴄᴇ :</b> <code>{source}</code>\n"
         f"<b>▸ sᴛᴀᴛᴜs :</b> <code>{status}</code>\n"
-        f"<b>▸ ᴄʜᴀᴘᴛᴇʀs :</b> <code>{chapters}</code> <i>(~{est_gb} GB est.)</i>{heavy_tag}\n\n"
+        f"<b>▸ ᴄʜᴀᴘᴛᴇʀs :</b> <code>{chapters}</code> <i>({size_label} est.)</i>"
+        f"{summary_line}\n\n"
         f"<b>▸ sʏɴᴏᴘsɪs :</b>\n"
         f"<i>{safe_syn}</i>"
         f"</blockquote>"
@@ -698,18 +712,22 @@ def kb_scout_card(
     source_url: str = "",
     stage: str = "default",
     manga_id: str = "",
+    session_id: str = "",
+    page_index: int = 0,
+    total_pages: int = 1,
 ) -> InlineKeyboardMarkup:
     """
-    2-step inline confirmation keyboard for Scout cards (64-byte callback safe).
+    Paginated 2-step inline confirmation keyboard for Scout cards (64-byte callback safe).
     stage: "default" | "confirm_add" | "added" | "skipped"
     """
     rows: List[List[InlineKeyboardButton]] = []
+    suffix = f":{session_id}:{page_index}" if session_id else ""
 
     if stage == "confirm_add":
         rows.append(
             [
-                styled_btn("✓ ᴄᴏɴғɪʀᴍ ᴀᴅᴅ", callback_data=f"sc_confirm:{scout_id}", style="success"),
-                styled_btn("✕ ᴄᴀɴᴄᴇʟ", callback_data=f"sc_cancel:{scout_id}", style="danger"),
+                styled_btn("✓ ᴄᴏɴғɪʀᴍ ᴀᴅᴅ", callback_data=f"sc_confirm:{scout_id}{suffix}", style="success"),
+                styled_btn("✕ ᴄᴀɴᴄᴇʟ", callback_data=f"sc_cancel:{scout_id}{suffix}", style="danger"),
             ]
         )
     elif stage == "added":
@@ -720,10 +738,126 @@ def kb_scout_card(
     else:
         rows.append(
             [
-                styled_btn("＋ ᴀᴅᴅ ᴛᴏ ǫᴜᴇᴜᴇ", callback_data=f"sc_add:{scout_id}", style="primary"),
-                styled_btn("✕ sᴋɪᴘ", callback_data=f"sc_skip:{scout_id}", style="danger"),
+                styled_btn("＋ ᴀᴅᴅ ᴛᴏ ǫᴜᴇᴜᴇ", callback_data=f"sc_add:{scout_id}{suffix}", style="primary"),
+                styled_btn("✕ sᴋɪᴘ", callback_data=f"sc_skip:{scout_id}{suffix}", style="danger"),
             ]
         )
+
+    if session_id and total_pages > 1:
+        nav: List[InlineKeyboardButton] = []
+        if page_index > 0:
+            nav.append(
+                styled_btn("◂ ᴘʀᴇᴠ", callback_data=f"sc_page:{session_id}:{page_index - 1}", style="primary")
+            )
+        nav.append(styled_btn(f"◈ {page_index + 1}/{total_pages}", callback_data="noop"))
+        if page_index + 1 < total_pages:
+            nav.append(
+                styled_btn("ɴᴇxᴛ ▸", callback_data=f"sc_page:{session_id}:{page_index + 1}", style="primary")
+            )
+        rows.append(nav)
+
+    if source_url and source_url.startswith(("http://", "https://")):
+        rows.append([styled_btn("◈ ᴏᴘᴇɴ sᴏᴜʀᴄᴇ", url=source_url)])
+
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+# ============================================================
+# ◆ SMART SCOUT ENGINE — PAGINATED LOG CHANNEL DECK & 2-STEP BUTTONS
+# ============================================================
+def format_scout_card(
+    data: Dict[str, Any],
+    page_index: int = 0,
+    total_pages: int = 1,
+    source_summary: str = "",
+) -> str:
+    """Formats a Rei (F.R.I.D.A.Y.) Paginated Log Channel Scout Discovery card."""
+    clean_title, clean_syn = censor_caption_fields(
+        data.get("title") or "Untitled",
+        data.get("synopsis") or "",
+    )
+    safe_title = escape_no_link(clean_title or "Untitled")
+    source = html.escape(str(data.get("source") or "unknown"))
+    status = html.escape(str(data.get("status") or "Ongoing"))
+    mode_label = "ᴄᴏᴍᴘʟᴇᴛᴇᴅ" if str(data.get("mode", "")).lower() == "completed" else "ᴛʀᴇɴᴅɪɴɢ"
+
+    chapters = int(data.get("chapters_count") or 0)
+    mb_per_ch = int(getattr(Config, "SCOUT_EST_MB_PER_CHAPTER", 12))
+    est_mb = int(data.get("est_mb") or (chapters * mb_per_ch))
+    size_label = f"~{est_mb} MB" if est_mb < 1024 else f"~{round(est_mb / 1024, 2)} GB"
+
+    raw_syn = (clean_syn or "No synopsis available.").strip()
+    if len(raw_syn) > 260:
+        raw_syn = raw_syn[:257].rstrip() + "..."
+    safe_syn = html.escape(raw_syn)
+
+    page_badge = f" ({page_index + 1}/{max(1, total_pages)})" if total_pages > 1 else ""
+    summary_line = (
+        f"\n<b>▸ ᴅᴇᴄᴋ ᴍɪx :</b> <code>{html.escape(source_summary)}</code>"
+        if source_summary
+        else ""
+    )
+
+    return (
+        f"<b>✦ ʀᴇɪ sᴄᴏᴜᴛ — {mode_label}{page_badge}</b>\n\n"
+        f"<blockquote>"
+        f"<b>◆ ᴛɪᴛʟᴇ :</b> {safe_title}\n"
+        f"<b>▸ sᴏᴜʀᴄᴇ :</b> <code>{source}</code>\n"
+        f"<b>▸ sᴛᴀᴛᴜs :</b> <code>{status}</code>\n"
+        f"<b>▸ ᴄʜᴀᴘᴛᴇʀs :</b> <code>{chapters}</code> <i>({size_label} est.)</i>"
+        f"{summary_line}\n\n"
+        f"<b>▸ sʏɴᴏᴘsɪs :</b>\n"
+        f"<i>{safe_syn}</i>"
+        f"</blockquote>"
+    )
+
+
+def kb_scout_card(
+    scout_id: str,
+    source_url: str = "",
+    stage: str = "default",
+    manga_id: str = "",
+    session_id: str = "",
+    page_index: int = 0,
+    total_pages: int = 1,
+) -> InlineKeyboardMarkup:
+    """
+    Paginated 2-step inline confirmation keyboard for Scout cards (64-byte callback safe).
+    stage: "default" | "confirm_add" | "added" | "skipped"
+    """
+    rows: List[List[InlineKeyboardButton]] = []
+    suffix = f":{session_id}:{page_index}" if session_id else ""
+
+    if stage == "confirm_add":
+        rows.append(
+            [
+                styled_btn("✓ ᴄᴏɴғɪʀᴍ ᴀᴅᴅ", callback_data=f"sc_confirm:{scout_id}{suffix}", style="success"),
+                styled_btn("✕ ᴄᴀɴᴄᴇʟ", callback_data=f"sc_cancel:{scout_id}{suffix}", style="danger"),
+            ]
+        )
+    elif stage == "added":
+        label = f"✓ ǫᴜᴇᴜᴇᴅ ({manga_id})" if manga_id else "✓ ǫᴜᴇᴜᴇᴅ"
+        rows.append([styled_btn(label, callback_data="noop", style="success")])
+    elif stage == "skipped":
+        rows.append([styled_btn("✕ sᴋɪᴘᴘᴇᴅ (30ᴅ ᴄᴏᴏʟᴅᴏᴡɴ)", callback_data="noop", style="danger")])
+    else:
+        rows.append(
+            [
+                styled_btn("＋ ᴀᴅᴅ ᴛᴏ ǫᴜᴇᴜᴇ", callback_data=f"sc_add:{scout_id}{suffix}", style="primary"),
+                styled_btn("✕ sᴋɪᴘ", callback_data=f"sc_skip:{scout_id}{suffix}", style="danger"),
+            ]
+        )
+
+    if session_id and total_pages > 1:
+        nav: List[InlineKeyboardButton] = []
+        if page_index > 0:
+            nav.append(
+                styled_btn("◂ ᴘʀᴇᴠ", callback_data=f"sc_page:{session_id}:{page_index - 1}", style="primary")
+            )
+        nav.append(styled_btn(f"◈ {page_index + 1}/{total_pages}", callback_data="noop"))
+        if page_index + 1 < total_pages:
+            nav.append(
+                styled_btn("ɴᴇxᴛ ▸", callback_data=f"sc_page:{session_id}:{page_index + 1}", style="primary")
+            )
+        rows.append(nav)
 
     if source_url and source_url.startswith(("http://", "https://")):
         rows.append([styled_btn("◈ ᴏᴘᴇɴ sᴏᴜʀᴄᴇ", url=source_url)])
