@@ -16,7 +16,7 @@ from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
 from config import Config, LOGGER
 from database.database import db
-from Plugins.banner_gen import generate_manhwa_banner, select_best_panels
+from Plugins.banner_gen import generate_manhwa_banner
 from Plugins.downloading import request_dump_stop
 from Plugins.scheduler import (
     check_all_ongoing,
@@ -26,7 +26,7 @@ from Plugins.scheduler import (
     publish_queue_item,
     rescrape_manga_by_id,
 )
-from Plugins.scraper import detect_source, scrape_chapter_images, scrape_manga_url
+from Plugins.scraper import detect_source, scrape_manga_url
 from Plugins.ui_helper import (
     edit_or_anchor_menu,
     format_library_card,
@@ -1844,20 +1844,15 @@ async def cmd_banner_preview(message: Message, bot: Bot) -> None:
     urls = _URL_RE.findall(raw_text)
     if not urls or not detect_source(urls[0]):
         await message.answer(
-            "<b>Usage:</b>\n"
-            "<code>/banner &lt;manhwa_url&gt;</code> — Classic Split\n"
-            "<code>/banner polaroid &lt;manhwa_url&gt;</code> — Polaroid 3-Card\n"
-            "<i>Supported: hentai20, hentai18, manhwa18.</i>",
+            "<b>Usage:</b> <code>/banner &lt;manhwa_url&gt;</code>\n"
+            "<i>Generates a random HD Editorial banner (Supported: hentai20, hentai18, manhwa18).</i>",
             parse_mode="HTML",
         )
         return
 
     url = urls[0].strip()
-    tokens = [t.lower() for t in raw_text.split()]
-    style = "polaroid" if ("polaroid" in tokens or "p" in tokens) else "classic"
-
     status_msg = await message.answer(
-        f"<b>↻ ɢᴇɴᴇʀᴀᴛɪɴɢ ʜᴅ {style.upper()} ʙᴀɴɴᴇʀ ᴘʀᴇᴠɪᴇᴡ...</b>",
+        "<b>↻ ɢᴇɴᴇʀᴀᴛɪɴɢ ʜᴅ ʙᴀɴɴᴇʀ ᴘʀᴇᴠɪᴇᴡ...</b>",
         parse_mode="HTML",
     )
 
@@ -1885,44 +1880,11 @@ async def cmd_banner_preview(message: Message, bot: Bot) -> None:
             )
             return
 
-        extra_images = None
-        if style == "polaroid":
-            try:
-                chapters_list = res.get("chapters") or []
-                if chapters_list:
-                    first_ch_url = chapters_list[0].get("url") or ""
-                    source_name = res.get("source") or ""
-                    if first_ch_url and source_name:
-                        page_urls = await scrape_chapter_images(source_name, first_ch_url)
-                        # Skip first 2 & last 2 pages (credits/ads) when enough pages exist
-                        pool = page_urls[2:-2] if len(page_urls) > 6 else page_urls
-                        if pool:
-                            step = max(1, len(pool) // 3)
-                            sample_urls = pool[::step][:3]
-                            downloaded = await asyncio.gather(
-                                *(
-                                    download_cover_bytes(p_url, source=source_name)
-                                    for p_url in sample_urls
-                                ),
-                                return_exceptions=True,
-                            )
-                            valid_bytes = [
-                                b for b in downloaded if isinstance(b, (bytes, bytearray)) and b
-                            ]
-                            if valid_bytes:
-                                extra_images = await select_best_panels(valid_bytes, count=2)
-            except Exception as pe:
-                log.warning(f"Smart panel fetch failed for {url}, using cover fallback: {pe}")
-
         banner_bytes = await generate_manhwa_banner(
             cover_bytes=cover_bytes,
             title=res.get("title") or "Untitled",
             synopsis=res.get("synopsis") or "",
-            style=style,
-            extra_images=extra_images,
-            genres=res.get("genres"),
-            chapters=res.get("chapters_count") or len(res.get("chapters") or []),
-            rating=res.get("rating"),
+            style="random",
         )
         if not banner_bytes:
             await status_msg.edit_text(
@@ -1933,9 +1895,9 @@ async def cmd_banner_preview(message: Message, bot: Bot) -> None:
 
         await bot.send_photo(
             chat_id=message.chat.id,
-            photo=BufferedInputFile(banner_bytes, filename=f"banner_{style}.jpg"),
+            photo=BufferedInputFile(banner_bytes, filename="banner_hd.jpg"),
             caption=(
-                f"<b>◈ ʙᴀɴɴᴇʀ ᴘʀᴇᴠɪᴇᴡ ({style.upper()})</b>\n"
+                f"<b>◈ ʜᴅ ʙᴀɴɴᴇʀ ᴘʀᴇᴠɪᴇᴡ</b>\n"
                 f"<blockquote>▸ ᴛɪᴛʟᴇ : <code>{html.escape(res.get('title') or 'Untitled')}</code>\n"
                 f"▸ sᴏᴜʀᴄᴇ : <code>{html.escape(res.get('source') or 'unknown')}</code></blockquote>"
             ),
