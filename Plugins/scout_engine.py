@@ -384,34 +384,48 @@ async def run_scout_discovery(
                 buckets = next_buckets
 
             validated_pool: List[Dict[str, Any]] = []
-            per_src_valid: Dict[str, int] = {}
+            fallback_pool: List[Dict[str, Any]] = []
             seen_titles: set[str] = set()
+            rejects = {"dup": 0, "scrape": 0, "short": 0, "heavy": 0, "banner": 0}
+            fallback_max_ch = int(getattr(Config, "SCOUT_MAX_CHAPTERS", 90) * 1.7)
 
             for url in interleaved:
-                # Stop once we have enough diverse validated candidates to rank
+                # Stop once we have plenty of strict lightweight candidates
                 if len(validated_pool) >= target_limit * 2:
                     break
 
                 if not await db.is_scout_eligible(url):
+                    rejects["dup"] += 1
                     continue
 
                 res = await scrape_manga_url(url)
                 if not res.get("ok"):
+                    rejects["scrape"] += 1
                     continue
 
                 item = normalize_candidate(res, url, mode_key)
                 src = item["source"]
-                if per_src_valid.get(src, 0) >= max_per_src + 1:
-                    continue
 
                 title_key = db._canonical_key(item["title"])
                 if title_key and title_key in seen_titles:
+                    rejects["dup"] += 1
                     continue
 
                 ok_filter, reason = passes_quality_and_weight(item)
+                is_fallback = False
+
                 if not ok_filter:
-                    log.debug(f"Scout filtered out '{item['title']}': {reason}")
-                    continue
+                    if reason.startswith("too_heavy_") and item["chapters_count"] <= fallback_max_ch:
+                        is_fallback = True
+                    else:
+                        if reason.startswith("too_short"):
+                            rejects["short"] += 1
+                        elif reason.startswith("too_heavy"):
+                            rejects["heavy"] += 1
+                        elif reason == "no_cover_url":
+                            rejects["banner"] += 1
+                        log.debug(f"Scout filtered out '{item['title']}': {reason}")
+                        continue
 
                 # Strict Banner Gate — reject any candidate whose cover fails PIL validation
                 cover_bytes = await validate_cover_image(
@@ -420,29 +434,41 @@ async def run_scout_discovery(
                     fallback_url=item["official_cover_raw"],
                 )
                 if not cover_bytes:
+                    rejects["banner"] += 1
                     log.debug(f"Scout rejected '{item['title']}': invalid/missing banner")
                     continue
 
                 item["score"] = score_candidate(item)
                 item["_cover_bytes"] = cover_bytes
-                validated_pool.append(item)
-                per_src_valid[src] = per_src_valid.get(src, 0) + 1
                 if title_key:
                     seen_titles.add(title_key)
 
-                await asyncio.sleep(0.8)
+                if is_fallback:
+                    fallback_pool.append(item)
+                else:
+                    validated_pool.append(item)
+
+                await asyncio.sleep(0.6)
 
             final_deck = select_diverse_top(validated_pool, target_limit, max_per_src)
+
+            # Tier 2 Graceful Fallback: fill remaining slots from validated 91-150ch pool
+            if len(final_deck) < target_limit and fallback_pool:
+                remaining = target_limit - len(final_deck)
+                extra = select_diverse_top(fallback_pool, remaining, max_per_src)
+                final_deck.extend(extra)
 
             if not final_deck:
                 if trigger == "manual":
                     src_txt = " | ".join(f"{k}:{v}" for k, v in health.items())
+                    rej_txt = " | ".join(f"{k}:{v}" for k, v in rejects.items() if v > 0) or "none"
                     await _notify_log(
                         bot,
                         f"<b>✦ ʀᴇɪ — sᴄᴏᴜᴛ ʀᴇᴘᴏʀᴛ</b>\n"
-                        f"<blockquote>▸ Boss, no fresh lightweight <code>{mode_key}</code> titles "
+                        f"<blockquote>▸ Boss, no fresh <code>{mode_key}</code> titles "
                         f"passed the banner &amp; quality gates.\n"
-                        f"▸ Sources: <code>{html.escape(src_txt)}</code></blockquote>",
+                        f"▸ Sources: <code>{html.escape(src_txt)}</code>\n"
+                        f"▸ Filtered: <code>{html.escape(rej_txt)}</code></blockquote>",
                     )
                 return 0
 
