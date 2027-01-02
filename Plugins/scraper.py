@@ -100,6 +100,39 @@ def _clean_text(value: Any) -> str:
     return BeautifulSoup(str(value), "html.parser").get_text(" ", strip=True)
 
 
+def _clean_genres(raw_list: List[str], limit: int = 6) -> List[str]:
+    """Deduplicates and trims scraped genre tags."""
+    out: List[str] = []
+    seen: set[str] = set()
+    for g in raw_list:
+        val = re.sub(r"\s+", " ", str(g or "")).strip(" ,•|")
+        low = val.lower()
+        if not val or len(val) > 32 or low in seen:
+            continue
+        seen.add(low)
+        out.append(val)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _clean_rating(raw_val: Any) -> str:
+    """Normalizes numeric rating strings (e.g. 4.8, 8.7) or returns 'N/A'."""
+    text = str(raw_val or "").strip()
+    if not text:
+        return "N/A"
+    m = re.search(r"\d+(?:\.\d+)?", text)
+    if not m:
+        return "N/A"
+    try:
+        num = float(m.group(0))
+        if num <= 0:
+            return "N/A"
+        return f"{num:.1f}" if not num.is_integer() else str(int(num))
+    except ValueError:
+        return "N/A"
+
+
 def chapter_sort_key(ch_num: str) -> float:
     """Extracts a float sort key so chapters order properly (1, 2, 10, 10.5)."""
     m = re.search(r"\d+(?:\.\d+)?", str(ch_num or ""))
@@ -324,6 +357,23 @@ class Hentai20Scraper:
         chapters.sort(key=lambda c: chapter_sort_key(c["chapter"]))
         latest_chapter = chapters[-1]["chapter"] if chapters else "0"
 
+        raw_genres: List[str] = []
+        for sel in ("span.mgen a", "div.wd-full span.mgen a", ".genres-content a", "a[rel='tag']"):
+            tags = soup.select(sel)
+            if tags:
+                raw_genres = [t.get_text(" ", strip=True) for t in tags]
+                break
+        genres = _clean_genres(raw_genres)
+
+        rating = "N/A"
+        for sel in ("div.num[itemprop='ratingValue']", "div.rt div.num", "span.rating-prc", "[itemprop='ratingValue']"):
+            r_el = soup.select_one(sel)
+            if r_el:
+                candidate = _clean_rating(r_el.get("content") or r_el.get_text(" ", strip=True))
+                if candidate != "N/A":
+                    rating = candidate
+                    break
+
         return {
             "slug": slug,
             "source": "hentai20",
@@ -332,6 +382,8 @@ class Hentai20Scraper:
             "type": manga_type,
             "status": status,
             "synopsis": synopsis,
+            "genres": genres,
+            "rating": rating,
             "official_cover": official_cover,
             "official_cover_raw": cover_raw,
             "chapters": chapters,
@@ -646,6 +698,23 @@ class Hentai18Scraper:
         chapters.sort(key=lambda c: chapter_sort_key(c["chapter"]))
         latest_chapter = chapters[-1]["chapter"] if chapters else "0"
 
+        raw_genres: List[str] = []
+        for sel in (".hx-genres a", ".hx-tags a", ".genres-content a", "a[href*='/genre/']", "a[href*='genre=']"):
+            tags = soup.select(sel)
+            if tags:
+                raw_genres = [t.get_text(" ", strip=True) for t in tags]
+                break
+        genres = _clean_genres(raw_genres)
+
+        rating = "N/A"
+        for sel in (".hx-rating", "[itemprop='ratingValue']", ".rating-prc", ".score"):
+            r_el = soup.select_one(sel)
+            if r_el:
+                candidate = _clean_rating(r_el.get("content") or r_el.get_text(" ", strip=True))
+                if candidate != "N/A":
+                    rating = candidate
+                    break
+
         return {
             "slug": slug,
             "source": "hentai18",
@@ -654,6 +723,8 @@ class Hentai18Scraper:
             "type": "Manhwa",
             "status": status,
             "synopsis": synopsis,
+            "genres": genres,
+            "rating": rating,
             "official_cover": official_cover,
             "official_cover_raw": cover_raw,
             "chapters": chapters,
@@ -975,6 +1046,27 @@ class Manhwa18Scraper:
         chapters.sort(key=lambda c: chapter_sort_key(c["chapter"]))
         latest_chapter = chapters[-1]["chapter"] if chapters else "0"
 
+        raw_genre_objs = manga.get("genres") or props.get("genres") or []
+        raw_genres: List[str] = []
+        if isinstance(raw_genre_objs, list):
+            for g in raw_genre_objs:
+                if isinstance(g, dict):
+                    name = g.get("name") or g.get("title") or ""
+                    if name:
+                        raw_genres.append(str(name))
+                elif isinstance(g, str) and g.strip():
+                    raw_genres.append(g)
+        genres = _clean_genres(raw_genres)
+
+        raw_rating = (
+            manga.get("rating")
+            or manga.get("average_rating")
+            or manga.get("rate")
+            or manga.get("score")
+            or props.get("rating")
+        )
+        rating = _clean_rating(raw_rating)
+
         return {
             "slug": slug,
             "source": "manhwa18",
@@ -983,6 +1075,8 @@ class Manhwa18Scraper:
             "type": "Manhwa",
             "status": status,
             "synopsis": synopsis,
+            "genres": genres,
+            "rating": rating,
             "official_cover": official_cover,
             "official_cover_raw": cover_raw,
             "chapters": chapters,

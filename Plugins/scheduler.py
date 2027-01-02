@@ -213,6 +213,8 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
         chapters=chapters,
         status=status,
         synopsis=synopsis,
+        genres=item.get("genres"),
+        rating=item.get("rating") or "N/A",
     )
     redir = await db.get_redirect_base_url()
     markup = kb_read_now(start_param, redirect_override=redir)
@@ -283,6 +285,18 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
         )
         return False
 
+    # Send saved divider sticker silently right below the Main Channel post
+    divider_sticker = await db.get_post_sticker()
+    if divider_sticker:
+        try:
+            await bot.send_sticker(
+                chat_id=main_ch,
+                sticker=divider_sticker,
+                disable_notification=True,
+            )
+        except Exception as e:
+            log.warning(f"Silent divider sticker send failed for {title}: {e}")
+
     # Remove from queue after successful post
     await db.remove_from_queue(doc_id)
 
@@ -325,6 +339,8 @@ async def publish_queue_item(bot: Bot, item: Dict[str, Any]) -> bool:
         "manga_link": str(item.get("manga_link", "")).strip().rstrip("/"),
         "manga_type": manga_type,
         "synopsis": synopsis,
+        "genres": item.get("genres") or [],
+        "rating": item.get("rating") or "N/A",
         "manga_status": "Completed" if is_completed else "Ongoing",
         "updated_at": datetime.now(timezone.utc),
     }
@@ -460,6 +476,8 @@ async def _pdf_dumper_loop(bot: Bot) -> None:
                             "chapters_count": res["chapters_count"],
                             "status": res["status"],
                             "synopsis": res["synopsis"],
+                            "genres": res.get("genres") or [],
+                            "rating": res.get("rating") or "N/A",
                             "official_cover": res["official_cover"],
                             "official_cover_raw": res.get("official_cover_raw", ""),
                             "batch_id": manga_id,
@@ -761,6 +779,8 @@ async def finalize_completed_manga(
             chapters=final_ch,
             status="Completed",
             synopsis=final_syn,
+            genres=lib_doc.get("genres"),
+            rating=lib_doc.get("rating") or "N/A",
         )
         try:
             await bot.edit_message_caption(

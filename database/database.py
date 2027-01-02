@@ -239,6 +239,13 @@ class Database:
     async def set_redirect_base_url(self, url: str) -> None:
         await self.set_config("redirect_base_url", url.strip().rstrip("/"))
 
+    async def get_post_sticker(self) -> str:
+        val = await self.get_config("post_divider_sticker_id", "")
+        return str(val or "").strip()
+
+    async def set_post_sticker(self, file_id: str) -> None:
+        await self.set_config("post_divider_sticker_id", str(file_id or "").strip())
+
     # ==========================================
     # ◆ 12-HOUR AM/PM IST SCHEDULER STATE
     # ==========================================
@@ -335,6 +342,8 @@ class Database:
         chapters_count: str = "0",
         status: str = "Ongoing",
         synopsis: str = "",
+        genres: Optional[List[str]] = None,
+        rating: str = "N/A",
         official_cover: str = "",
         custom_banner_file_id: str = "",
         batch_id: str = "",
@@ -351,6 +360,8 @@ class Database:
                 "chapters_count": str(chapters_count),
                 "status": status,
                 "synopsis": synopsis,
+                "genres": list(genres) if isinstance(genres, (list, tuple)) else [],
+                "rating": str(rating or "N/A"),
                 "official_cover": official_cover,
                 "custom_banner_file_id": custom_banner_file_id,
                 "batch_id": batch_id,

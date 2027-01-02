@@ -43,6 +43,7 @@ from Plugins.ui_helper import (
     kb_ongoing_card,
     kb_ongoing_list,
     kb_photo_pools,
+    kb_post_sticker,
     kb_pick_ampm,
     kb_pick_hour,
     kb_pick_minute,
@@ -77,6 +78,7 @@ class BotStates(StatesGroup):
     waiting_channel_uid = State()
     waiting_redirect_url = State()
     waiting_pool_photos = State()
+    waiting_post_sticker = State()
 
 
 # ============================================================
@@ -300,12 +302,14 @@ async def _render_settings(
         db_ch = await db.get_db_channel() or "NOT SET"
         log_ch = await db.get_log_channel() or "OWNER DM"
         redir = html.escape(await db.get_redirect_base_url() or "DIRECT FILESTORE")
+        sticker_status = "✓ SET" if await db.get_post_sticker() else "NOT SET"
     else:
         main_ch = "HIDDEN (ADMIN ONLY)"
         upd_ch = "HIDDEN (ADMIN ONLY)"
         db_ch = "HIDDEN (ADMIN ONLY)"
         log_ch = "HIDDEN (ADMIN ONLY)"
         redir = "HIDDEN (ADMIN ONLY)"
+        sticker_status = "HIDDEN (ADMIN ONLY)"
 
     text = (
         f"<b>✦ sᴇᴛᴛɪɴɢs &amp; ᴄʜᴀɴɴᴇʟs</b>\n\n"
@@ -314,9 +318,10 @@ async def _render_settings(
         f"▸ ᴜᴘᴅᴀᴛᴇs ᴄʜᴀɴɴᴇʟ : <code>{upd_ch}</code>\n"
         f"▸ ᴘʀɪᴠᴀᴛᴇ ᴅʙ ᴄʜᴀɴɴᴇʟ : <code>{db_ch}</code>\n"
         f"▸ ʟᴏɢ ᴄʜᴀɴɴᴇʟ : <code>{log_ch}</code>\n"
-        f"▸ ʀᴇᴅɪʀᴇᴄᴛ ᴜʀʟ : <code>{redir}</code>"
+        f"▸ ʀᴇᴅɪʀᴇᴄᴛ ᴜʀʟ : <code>{redir}</code>\n"
+        f"▸ ᴘᴏsᴛ sᴛɪᴄᴋᴇʀ : <code>{sticker_status}</code>"
         f"</blockquote>\n\n"
-        f"<i>Tap any button below to update channels, redirector, or photo pools.</i>"
+        f"<i>Tap any button below to update channels, redirector, photo pools, or divider sticker.</i>"
     )
     await edit_or_anchor_menu(
         bot=bot,
@@ -327,6 +332,34 @@ async def _render_settings(
         message_id=message_id,
         photo=db.pick_random_photo("SETTINGS"),
         media_changed=True,
+    )
+
+
+async def _render_post_sticker(
+    bot: Bot,
+    user_id: int,
+    chat_id: int,
+    message_id: Optional[int] = None,
+) -> None:
+    sticker_id = await db.get_post_sticker()
+    status_txt = "✓ ACTIVE (SILENT DIVIDER)" if sticker_id else "✕ NOT SET"
+    text = (
+        f"<b>✦ ᴘᴏsᴛ ᴅɪᴠɪᴅᴇʀ sᴛɪᴄᴋᴇʀ</b>\n\n"
+        f"<blockquote>"
+        f"▸ sᴛᴀᴛᴜs : <code>{status_txt}</code>\n"
+        f"▸ Sent silently right after every Main Channel post."
+        f"</blockquote>\n\n"
+        f"<i>Tap ＋ sᴇᴛ sᴛɪᴄᴋᴇʀ and send any Telegram sticker to save it automatically.</i>"
+    )
+    await edit_or_anchor_menu(
+        bot=bot,
+        user_id=user_id,
+        chat_id=chat_id,
+        text=text,
+        reply_markup=kb_post_sticker(has_sticker=bool(sticker_id)),
+        message_id=message_id,
+        photo=db.pick_random_photo("SETTINGS"),
+        media_changed=False,
     )
 
 
@@ -796,6 +829,8 @@ async def cb_queue_preview(callback: CallbackQuery, bot: Bot) -> None:
         chapters=chapters,
         status=status,
         synopsis=synopsis,
+        genres=item.get("genres"),
+        rating=item.get("rating") or "N/A",
     )
     redir = await db.get_redirect_base_url()
     safe_start_param = await _resolve_valid_start_param(item, fallback_id=doc_id)
@@ -1111,6 +1146,8 @@ async def msg_queue_receive_url(message: Message, state: FSMContext, bot: Bot) -
             chapters=chapters,
             status=status,
             synopsis=synopsis,
+            genres=res.get("genres") or item.get("genres"),
+            rating=res.get("rating") or item.get("rating") or "N/A",
         )
         redir = await db.get_redirect_base_url()
         safe_start_param = await _resolve_valid_start_param(item, fallback_id=doc_id)
@@ -2301,6 +2338,79 @@ async def cb_pool_clear(callback: CallbackQuery, bot: Bot) -> None:
     await db.clear_pool_photos(cat)
     await callback.answer(f"Cleared {cat} photo pool.")
     await _render_photo_pools(bot, callback.from_user.id, callback.message.chat.id, callback.message.message_id)
+
+
+@router.callback_query(F.data == "post_sticker")
+async def cb_post_sticker(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    await callback.answer()
+    _cancel_timeout(callback.from_user.id)
+    await state.clear()
+    await _render_post_sticker(bot, callback.from_user.id, callback.message.chat.id, callback.message.message_id)
+
+
+@router.callback_query(F.data == "post_sticker_set")
+async def cb_post_sticker_set(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
+        return
+    await callback.answer()
+    await state.set_state(BotStates.waiting_post_sticker)
+    _arm_timeout(bot, callback.from_user.id, callback.message.chat.id, state)
+
+    text = (
+        "<b>＋ sᴇᴛ ᴘᴏsᴛ sᴛɪᴄᴋᴇʀ</b>\n\n"
+        "<blockquote>▸ Send any Telegram sticker now.\n"
+        "▸ Rei will save it automatically and post it silently under every Main Channel drop.</blockquote>"
+    )
+    await edit_or_anchor_menu(
+        bot=bot,
+        user_id=callback.from_user.id,
+        chat_id=callback.message.chat.id,
+        text=text,
+        reply_markup=kb_cancel("post_sticker"),
+        message_id=callback.message.message_id,
+        photo=db.pick_random_photo("SETTINGS"),
+        media_changed=False,
+    )
+
+
+@router.message(BotStates.waiting_post_sticker)
+async def msg_receive_post_sticker(message: Message, state: FSMContext, bot: Bot) -> None:
+    if not message.from_user or not db.is_admin(message.from_user.id):
+        return
+
+    uid = message.from_user.id
+    chat_id = message.chat.id
+    spawn_bg_task(safe_delete_message(bot, chat_id, message.message_id))
+
+    if not message.sticker:
+        await edit_or_anchor_menu(
+            bot=bot,
+            user_id=uid,
+            chat_id=chat_id,
+            text=(
+                "<b>✕ ɪɴᴠᴀʟɪᴅ ɪɴᴘᴜᴛ</b>\n\n"
+                "<blockquote>▸ Please send a Telegram Sticker (not a photo/text), or tap Cancel.</blockquote>"
+            ),
+            reply_markup=kb_cancel("post_sticker"),
+            photo=db.pick_random_photo("SETTINGS"),
+        )
+        return
+
+    await db.set_post_sticker(message.sticker.file_id)
+    _cancel_timeout(uid)
+    await state.clear()
+    await _render_post_sticker(bot, uid, chat_id)
+
+
+@router.callback_query(F.data == "post_sticker_clr")
+async def cb_post_sticker_clear(callback: CallbackQuery, bot: Bot) -> None:
+    if not db.is_admin(callback.from_user.id):
+        await callback.answer(_VIEW_ONLY_ALERT, show_alert=True)
+        return
+    await db.set_post_sticker("")
+    await callback.answer("Post sticker cleared.")
+    await _render_post_sticker(bot, callback.from_user.id, callback.message.chat.id, callback.message.message_id)
 
 
 # ============================================================
