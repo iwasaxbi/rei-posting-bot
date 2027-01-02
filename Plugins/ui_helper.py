@@ -301,16 +301,16 @@ def format_main_post_caption(
 
     return (
         f"<blockquote><b>✦ {safe_title}</b></blockquote>\n\n"
-        f"╭─「 <b>INFO</b> 」\n"
-        f"│ <b>Type ›</b> {safe_type}\n"
-        f"│ <b>Rating ›</b> {safe_rating}\n"
-        f"│ <b>Status ›</b> {safe_status}\n"
-        f"│ <b>Chapters ›</b> {safe_chapters}\n"
-        f"│ <b>Genre ›</b> {safe_genres}\n"
+        f"╭─「 <b>𝗜𝗡𝗙𝗢</b> 」\n"
+        f"│ <b>𝗧𝘆𝗽𝗲 ›</b> {safe_type}\n"
+        f"│ <b>𝗥𝗮𝘁𝗶𝗻𝗴 ›</b> {safe_rating}\n"
+        f"│ <b>𝗦𝘁𝗮𝘁𝘂𝘀 ›</b> {safe_status}\n"
+        f"│ <b>𝗖𝗵𝗮𝗽𝘁𝗲𝗿𝘀 ›</b> {safe_chapters}\n"
+        f"│ <b>𝗚𝗲𝗻𝗿𝗲 ›</b> {safe_genres}\n"
         f"╰───────────────\n\n"
-        f"「 <b>SYNOPSIS</b> 」\n"
+        f"「 <b>𝗦𝗬𝗡𝗢𝗣𝗦𝗜𝗦</b> 」\n"
         f"<blockquote expandable>➜ {safe_synopsis}</blockquote>\n\n"
-        f'<blockquote><b><u><a href="https://t.me/ManhwaFlixHub">▸ Presented By : MANHWA FLIX</a></u></b></blockquote>'
+        f'<blockquote><b><u><a href="https://t.me/ManhwaFlixHub">▸ 𝗣𝗿𝗲𝘀𝗲𝗻𝘁𝗲𝗱 𝗕𝘆 : 𝗠𝗔𝗡𝗛𝗪𝗔 𝗙𝗟𝗜𝗫</a></u></b></blockquote>'
     )
 
 
