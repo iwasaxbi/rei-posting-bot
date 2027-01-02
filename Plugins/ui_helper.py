@@ -310,7 +310,7 @@ def format_main_post_caption(
         f"╰───────────────\n\n"
         f"「 <b>𝗦𝗬𝗡𝗢𝗣𝗦𝗜𝗦</b> 」\n"
         f"<blockquote expandable>➜ {safe_synopsis}</blockquote>\n\n"
-        f'<blockquote><b><u><a href="https://t.me/ManhwaFlixHub">▸ 𝗣𝗿𝗲𝘀𝗲𝗻𝘁𝗲𝗱 𝗕𝘆 : 𝗠𝗔𝗡𝗛𝗪𝗔 𝗙𝗟𝗜𝗫</a></u></b></blockquote>'
+        f'<blockquote><b><u><a href="https://t.me/ManhwaFlixHub">» ᴘᴏᴡᴇʀᴇᴅ ʙʏ: ᴍᴀɴʜᴡᴀ ꜰʟɪx</a></u></b></blockquote>'
     )
 
 
@@ -335,7 +335,7 @@ def format_update_post_caption(
 def kb_read_now(start_param: str, redirect_override: str = "") -> InlineKeyboardMarkup:
     url = Config.build_read_url(start_param, redirect_override=redirect_override)
     return InlineKeyboardMarkup(
-        inline_keyboard=[[styled_btn("» CLICK HERE TO READ", url=url, style="primary")]]
+        inline_keyboard=[[styled_btn("» 𝗖𝗟𝗜𝗖𝗞 𝗛𝗘𝗥𝗘 𝗧𝗢 𝗥𝗘𝗔𝗗", url=url, style="primary")]]
     )
 
 
